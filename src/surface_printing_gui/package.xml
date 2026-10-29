@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>surface_printing_gui</name>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <description>Desktop workflow console for UR5e surface printing and offline geometry tools.</description>
   <maintainer email="maintainer@example.com">Safwan Kamal</maintainer>
   <license>Apache-2.0</license>

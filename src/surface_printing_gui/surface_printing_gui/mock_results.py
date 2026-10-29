@@ -97,7 +97,8 @@ class MockFeedback:
         self.recording = True
 
 
-def rehearsal_blockers(*, same_session, busy, isolated, confirmed, feedback, gate, signature):
+def rehearsal_blockers(*, same_session, busy, isolated, confirmed, feedback, gate, signature,
+                       expired=False):
     reasons = []
     if not same_session:reasons.append('Restore the original mock/domain 78 session')
     if busy:reasons.append('Wait for the current workflow step to finish')
@@ -106,6 +107,8 @@ def rehearsal_blockers(*, same_session, busy, isolated, confirmed, feedback, gat
         reasons.append('Create a successful plan for the current files/settings')
     elif not gate.ready(signature):
         reasons.append('Saved-plan check has not passed; inspect the check output')
+    if expired and signature is not None and signature == gate.planned:
+        reasons.append('Plan expired (executor accepts plans up to 5 minutes old); plan and check again')
     if not confirmed:reasons.append('Tick the path/RViz review checkbox')
     reasons.extend(feedback.blockers())
     return reasons

@@ -3,15 +3,27 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 import os
+import re
+import time
+
+
+def _bounds_text(low, high):
+    if low is not None and high is not None:
+        return f'between {low:g} and {high:g}'
+    if low is not None:
+        return f'at least {low:g}'
+    if high is not None:
+        return f'at most {high:g}'
+    return 'finite'
 
 
 def number(value, name, low=None, high=None):
     try:
         value = float(value)
     except (ValueError, TypeError) as exc:
-        raise ValueError(f'{name} must be numeric') from exc
+        raise ValueError(f'{name} must be a number (got {str(value).strip()!r})') from exc
     if not math.isfinite(value) or (low is not None and value < low) or (high is not None and value > high):
-        raise ValueError(f'{name} must be finite and within {low}..{high}')
+        raise ValueError(f'{name} must be {_bounds_text(low, high)} (got {value:g})')
     return value
 
 
@@ -65,8 +77,38 @@ class Session:
         return env
 
 
-def capture(session, shape, size, plane, direction, output, height, pitch, step):
+PLANAR_SHAPES = ('line', 'circle', 'square')
+LEAD_SHAPES = ('lead_circle', 'lead_helix', 'column_tube')
+SHAPES = PLANAR_SHAPES + ('tube',) + LEAD_SHAPES
+
+# Which optional capture fields each shape uses (the GUI shows only these).
+SHAPE_FIELDS = {
+    'line': ('size', 'plane', 'direction', 'passes', 'angle', 'spacing'),
+    'circle': ('size', 'plane', 'direction', 'passes', 'angle', 'spacing'),
+    'square': ('size', 'plane', 'direction', 'passes', 'angle', 'spacing'),
+    'tube': ('size', 'height', 'pitch', 'tube_step'),
+    'lead_circle': ('lead_in', 'inner_diameter', 'bead_width', 'direction', 'passes', 'spacing'),
+    'lead_helix': ('lead_in', 'inner_diameter', 'bead_width', 'height', 'pitch', 'tube_step'),
+    'column_tube': ('lead_in', 'inner_diameter', 'bead_width', 'height', 'overlap',
+                    'column_count', 'tube_step'),
+}
+
+
+def _direction(value):
+    value = number(value, 'Direction')
+    if value not in (-1, 1):
+        raise ValueError('Direction must be -1 or +1')
+    return value
+
+
+def capture(session, shape, size, plane, direction, output, height, pitch, step, **options):
+    """Build the argv for a current-pose path generator.
+
+    The nine positional arguments are the original contract; newer generators
+    and planar options (passes, angle, spacing) arrive as keyword options.
+    """
     output = path(output, 'Path CSV')
+    get = options.get
     if shape == 'tube':
         if number(pitch, 'Pitch', 0.01, 100) > number(height, 'Height', 0.01, 100):
             raise ValueError('Tube pitch cannot exceed height')
@@ -75,13 +117,47 @@ def capture(session, shape, size, plane, direction, output, height, pitch, step)
                        height_mm=number(height, 'Height', 0.01, 100),
                        pitch_mm=number(pitch, 'Pitch', 0.01, 100),
                        step_mm=number(step, 'Point spacing', 0.01, 1), output_path=output)
-    if shape not in ('line', 'circle', 'square') or plane not in ('xy', 'xz', 'yz'):
+    if shape in LEAD_SHAPES:
+        lead = number(get('lead_in', 10), 'Lead-in', 0, 100)
+        inner = number(get('inner_diameter', 2), 'Inner diameter', 0.01, 100)
+        bead = number(get('bead_width', 0.5), 'Bead width', 0, 10)
+        if inner + bead > 100:
+            raise ValueError('Inner diameter + bead width must be at most 100 mm')
+        if shape == 'lead_circle':
+            return ros_run('surface_printing', 'make_lead_circle_path',
+                           lead_in_mm=lead, inner_diameter_mm=inner, bead_width_mm=bead,
+                           spacing_mm=number(get('spacing', 0.1), 'Point spacing', 0.1, 2),
+                           direction=_direction(direction),
+                           passes=integer(get('passes', 1), 'Passes', 1, 100),
+                           frame_id='world', link_name='probe_tcp', output_path=output)
+        height = number(height, 'Height', 0.01, 100)
+        step = number(step, 'Point spacing', 0.01, 1)
+        if shape == 'lead_helix':
+            if number(pitch, 'Pitch', 0.01, 100) > height:
+                raise ValueError('Helix pitch cannot exceed height')
+            return ros_run('surface_printing', 'make_lead_helix_path',
+                           simulation=session.simulation, lead_in_mm=lead,
+                           inner_diameter_mm=inner, bead_width_mm=bead, height_mm=height,
+                           pitch_mm=number(pitch, 'Pitch', 0.01, 100), step_mm=step,
+                           output_path=output)
+        if bead <= 0:
+            raise ValueError('Column tube needs a positive measured bead width')
+        count = integer(get('column_count', 0), 'Column count', 0, 100000)
+        if count and (count < 4 or count % 2):
+            raise ValueError('Column count must be 0 (automatic) or an even integer of at least 4')
+        return ros_run('surface_printing', 'make_column_tube_path',
+                       simulation=session.simulation, lead_in_mm=lead,
+                       inner_diameter_mm=inner, bead_width_mm=bead, height_mm=height,
+                       overlap_fraction=number(get('overlap', 0.2), 'Overlap fraction', 0, 0.99),
+                       column_count=count, step_mm=step, output_path=output)
+    if shape not in PLANAR_SHAPES or plane not in ('xy', 'xz', 'yz'):
         raise ValueError('Unsupported shape or plane')
-    direction = number(direction, 'Direction')
-    if direction not in (-1, 1):
-        raise ValueError('Direction must be -1 or +1')
     return ros_run('surface_printing', 'make_demo_path', shape=shape,
-                   size_mm=number(size, 'Size', 0.1, 100), plane=plane, direction=direction,
+                   size_mm=number(size, 'Size', 0.1, 100), plane=plane,
+                   direction=_direction(direction),
+                   passes=integer(get('passes', 1), 'Passes', 1, 100),
+                   spacing_mm=number(get('spacing', 1), 'Point spacing', 0.1, 2),
+                   angle_deg=number(get('angle', 0), 'Path angle', -360, 360),
                    frame_id='world', link_name='probe_tcp', output_path=output)
 
 
@@ -97,8 +173,13 @@ def plan(csv, output, line, speed, velocity, acceleration, step):
                    eef_step=number(step, 'EEF step', 0.00001, 0.01))
 
 
+MAX_DURATION_SEC = 900  # Matches the documented lead/helix/column-tube runbooks.
+STOP_RESERVE_SEC = 3.0  # The executor adds this to the plan before checking budgets.
+PLAN_MAX_AGE_SEC = 300  # The executor refuses plans older than this.
+
+
 def execution(session, trajectory, execute, extrude, confirmed, flow, seconds, volume,
-              step_rate_hz=0, max_pulses=0):
+              step_rate_hz=0, max_pulses=0, start_tolerance=None):
     if extrude and session.simulation:
         raise ValueError('Mock mode forbids extrusion')
     if execute and not session.simulation and not confirmed:
@@ -108,12 +189,107 @@ def execution(session, trajectory, execute, extrude, confirmed, flow, seconds, v
                      max_pulses=integer(max_pulses, 'Pulse budget', 0, 2147483647)) if rate else
                 dict(step_rate_hz=0.0, flow_ml_per_min=number(flow, 'Flow', 0.001, 5),
                      max_volume_ml=number(volume, 'Volume budget', 0.001, 5)))
+    if start_tolerance not in (None, ''):
+        settings['start_tolerance_rad'] = number(start_tolerance, 'Start tolerance', 0.001, 0.03)
     return ros_run('surface_printing', 'execute_surface_print',
                    trajectory_path=path(trajectory, 'Saved plan', True),
                    simulation=session.simulation, execute=execute, extrude=extrude,
                    hardware_confirmed=bool(confirmed and not session.simulation),
-                   max_duration_sec=number(seconds, 'Duration budget', 0.01, 100),
+                   max_duration_sec=number(seconds, 'Duration budget', 0.01, MAX_DURATION_SEC),
                    **settings)
+
+
+def budget_problems(plan_seconds, seconds, step_rate_hz, max_pulses, flow, volume):
+    """Mirror the executor's execution-time budget test (plan + stop reserve).
+
+    Returns (problems, suggestion) where suggestion maps GUI field keys to
+    values that would satisfy the executor. An empty list means it passes.
+    """
+    need = plan_seconds + STOP_RESERVE_SEC
+    problems, suggestion = [], {}
+    seconds = number(seconds, 'Duration budget', 0.01, MAX_DURATION_SEC)
+    if need > seconds:
+        value = math.ceil(need + 1)
+        problems.append(f'Duration budget {seconds:g} s is below the planned {plan_seconds:.1f} s '
+                        f'+ {STOP_RESERVE_SEC:g} s stop reserve; use at least {value} s')
+        suggestion['duration'] = str(value)
+    rate = integer(step_rate_hz, 'Target pulse frequency', 0, 5000)
+    if rate:
+        pulses = integer(max_pulses, 'Pulse budget', 0, 2147483647)
+        if pulses and math.ceil(need * rate) > pulses:
+            value = math.ceil((need + 1) * rate)
+            problems.append(f'Pulse budget {pulses} is below {math.ceil(need*rate)} pulses at {rate} Hz; '
+                            f'use at least {value} or 0 (no count cap)')
+            suggestion['max_pulses'] = str(value)
+    else:
+        flow = number(flow, 'Flow', 0.001, 5)
+        volume = number(volume, 'Volume budget', 0.001, 5)
+        if flow * need / 60 > volume:
+            value = math.ceil(flow * (need + 1) / 60 * 1000) / 1000
+            problems.append(f'Volume budget {volume:g} mL is below {flow*need/60:.3f} mL at {flow:g} mL/min; '
+                            f'use at least {value:g} mL')
+            if value <= 5:
+                suggestion['volume'] = f'{value:g}'
+    return problems, suggestion
+
+
+def read_plan_info(filename, now=None):
+    """Summary of a saved plan YAML, or None when unreadable/not a v2 plan."""
+    try:
+        import yaml
+        data = yaml.safe_load(Path(filename).expanduser().read_text())
+        duration = float(data['duration_sec'])
+        if not math.isfinite(duration) or duration <= 0:
+            return None
+    except Exception:  # noqa: BLE001 - any unreadable plan is simply 'unknown'
+        return None
+    info = {'duration': duration, 'created': None, 'age': None,
+            'points': None, 'line_id': data.get('line_id'),
+            'speed': data.get('average_cartesian_speed_mm_s', data.get('cartesian_speed_mm_s'))}
+    try:
+        info['created'] = float(data['created_unix_sec'])
+        info['age'] = (time.time() if now is None else now) - info['created']
+    except (KeyError, TypeError, ValueError):
+        pass
+    try:
+        info['points'] = len(data['trajectory']['joint_trajectory']['points'])
+    except (KeyError, TypeError):
+        pass
+    return info
+
+
+ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+_ERROR_PATTERNS = (
+    re.compile(r'Demo aborted:\s*(.+)'),
+    re.compile(r'\b(?:RuntimeError|ValueError|TimeoutError|KeyError|FileNotFoundError|'
+               r'InvalidParameterTypeException|ParameterException)\b:?\s*(.+)'),
+    re.compile(r'\[ERROR\]\s*\[[^\]]*\]\s*\[[^\]]*\]:\s*(.+)'),
+    re.compile(r'^(?:error|Error|ERROR):\s*(.+)'),
+)
+_IGNORED_ERRORS = ('No 3D sensor plugin', '/recognize_objects not available')
+
+
+def failure_reason(lines):
+    """Best human-readable reason from a failed process's last output lines."""
+    for line in reversed(list(lines)):
+        text = ANSI.sub('', line).strip()
+        if not text or any(token in text for token in _IGNORED_ERRORS):
+            continue
+        for pattern in _ERROR_PATTERNS:
+            match = pattern.search(text)
+            if match:
+                return match.group(1).strip()[:300]
+    for line in reversed(list(lines)):
+        text = ANSI.sub('', line).strip()
+        if text and 'Process exited with failure' not in text and not text.startswith('['):
+            return text[:300]
+    return ''
+
+
+
+def bounded(argv, seconds):
+    """Run a diagnostic with a hard time limit so it cannot hold the console."""
+    return ['timeout', '--signal=INT', '--kill-after=2s', f'{seconds:g}s', *argv]
 
 
 def convert(source, output, xyz, rpy):

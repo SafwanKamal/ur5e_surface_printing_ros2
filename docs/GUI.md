@@ -135,10 +135,14 @@ gate. It never enables pump launch or extrusion.
    the nozzle downward within 15 degrees. Choose shape/size and tube dimensions,
    then **1. Capture at current mock tip**. The captured tube tip is on the
    circumference; its center is diameter/2 toward world -X.
-   For the nominal 10 mm diameter, 1 mm high, 0.5 mm pitch tube at 1 mm/s, use
-   a 100 s duration budget and 2 mL volume budget at the example 1 mL/min flow.
-   The existing executor validates these budgets even when mock extrusion is
-   off; its default 1 mL budget is insufficient for a roughly 63 s path.
+   For the nominal 10 mm diameter, 1 mm high, 0.5 mm pitch tube at 1 mm/s, the
+   default 100 s duration budget is enough (the plan is about 63.7 s). The
+   executor validates budgets even when mock extrusion is off and adds a 3 s stop
+   reserve at execution time. After planning, the console compares the saved
+   plan with your budgets. If they are too small, it names the minimum, refuses
+   the check, and offers **Apply suggested budgets and re-plan**. Flow/volume
+   budgets apply only when the pulse rate is 0 (legacy flow); otherwise they are
+   greyed out.
 5. Click **2. Plan + RViz preview** and review the complete arm/tool trajectory in
    RViz. Click **3. Check saved plan** and acknowledge the review checkbox.
 6. Click **4. Rehearse on mock hardware**. Blue is the requested world-meter CSV
@@ -156,7 +160,7 @@ the trace is a sampled projection, not a full robot collision visualizer.
 
 If the rehearsal button stays disabled, read **REHEARSAL LOCKED** above the
 plots. It lists the missing successful plan/check, review/isolation checkbox,
-session mismatch or specific live-feedback problem. A check process returning
+session mismatch, an expired plan or a specific live-feedback problem. A check process returning
 an error does not unlock motion. Inspect its output below for time/volume,
 scene, start-state or model failures. Changing flow/time/volume budgets invalidates
 the prior job: plan and check again after changing them. **LIVE** feedback must
@@ -184,12 +188,18 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    stack requires an existing robot-specific kinematics YAML. Launch the syringe
    controller separately in physical mode and run physical preflight.
 2. **Geometry:** select the input mesh and a separate output file. Inspect,
-   prepare, keep the largest component or normalize. Select the output as the
-   next input and choose a new output name. Set the projection plane/patch,
+   prepare, keep the largest component or normalize. **Use output as next input**
+   moves the output into the input field and proposes a new, unused output name. Set the projection plane/patch,
    generate the object-mm raster, and validate it. Scaling operates on the mesh
    and CSV together. For a test saddle choose an `.stl` output filename.
-3. **Path:** either capture line/circle/square/tube at the live nozzle pose, or
-   convert the object-mm raster with a measured normalized-object-to-world pose.
+3. **Path:** either capture a path at the live nozzle pose, or convert an
+   object-mm raster (original or scaled, selectable) with a measured
+   normalized-object-to-world pose. Capture shapes are line, circle, square
+   (with passes, in-plane rotation and point spacing), tube, and the lead-in
+   generators `lead_circle`, `lead_helix` and `column_tube` with their
+   documented parameters ([LEAD_CIRCLE](LEAD_CIRCLE.md), [LEAD_HELIX](LEAD_HELIX.md),
+   [COLUMN_TUBE](COLUMN_TUBE.md)). Only the fields the selected shape uses are
+   shown, and switching shape loads that generator's documented defaults.
    Conversion applies that transform once to positions and quaternions. The
    default pose values are syntax examples, not an estimated registration.
 4. **Plan & Print:** choose one line, TCP speed and joint scaling. Plan to the
@@ -197,11 +207,20 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    step. A successful plan **and** check for the exact same session, file contents
    and parameters unlock execution. Review/acknowledge the checklist, then start
    a mock rehearsal or explicitly selected physical motion/extrusion.
+   The duration budget accepts up to 900 s (as in the lead/helix/column
+   runbooks), and the start tolerance (0.001–0.03 rad, default 0.01) is passed
+   to the executor. The executor refuses plans older than 5 minutes. The toolbar
+   counts down the remaining validity, and Execute/Rehearse lock 15 s before
+   expiry. The step strip (Path › Plan › Check › Reviewed › Execute) shows where
+   the job stands. When a step fails, the footer shows the reason extracted from
+   its output (for example, the executor's `Demo aborted:` message).
 5. **Syringe:** send a small finite dispense/retract action after verifying stroke,
    direction and a clear nozzle. Pump launch/motion is disabled in mock mode.
    Negative volume retracts. No continuous-flow/heartbeat-disable UI is exposed.
 6. **Diagnostics:** inspect nodes/controllers/joints/topics or start the optional
    RealSense/PCL pipeline. Centroid/bounds do not perform object registration.
+   Read-only commands (including `tf2_echo` and `topic echo --once`) stop by
+   themselves after 6–10 s, so they cannot block the console.
 
 The Python route plans one world-meter Cartesian line from its current start.
 It does not insert a C++ OMPL approach or automatic retreat. Completed execution
@@ -213,7 +232,12 @@ scene, speed, mode/controller, feedback and time/volume bounds.
 ## Process and stop handling
 
 Robot, syringe and perception launches stay listed as owned background processes.
-One foreground workflow can run at a time. The GUI refuses launches/commands in a
+**Owned processes** shows each one's type, session and run time. **Interrupt
+selected** sends SIGINT. If a non-motion process ignores it, **Force stop selected**
+escalates to SIGTERM and then SIGKILL. **Shut down all background** interrupts every
+non-motion process after confirmation. Before launching a robot stack, the
+console checks the domain (without the ROS daemon cache) and warns if a
+`move_group` started elsewhere is already running. One foreground workflow can run at a time. The GUI refuses launches/commands in a
 different session while it owns background processes from the old session. It
 inherits the parent's environment and overrides only the chosen ROS domain.
 
@@ -227,22 +251,25 @@ only while the Python executor runs.
 A UI message/service reply does not prove physical cessation or pressure relief.
 Keep the robot stop and independent pump power cut accessible. If a client hangs,
 use the physical stops, inspect and interrupt owned processes deliberately. The
-window stays open while it owns motion or background processes. It never silently
-kills the robot driver when closing. Do not concurrently operate these same
+window stays open while it owns a motion process. With only background processes,
+closing asks for confirmation, interrupts them and closes once they have exited.
+It never silently kills the robot driver when closing. Do not concurrently operate these same
 hardware clients from other terminals.
 
 ## Current coverage and next integration
 
-| Capability | GUI release 0.1 |
+| Capability | GUI release 0.2 |
 |---|---|
 | Mock/real full-stack launch, calibration path, preflight | Included |
 | Finite syringe dispense/retract and STOP | Included |
 | Mesh inspect/prepare/largest-component/normalize | Included |
 | Raster generation/validation, aligned scaling, test saddle | Included |
-| Live line/circle/square/tube capture | Included |
+| Live line/circle/square (passes, angle, spacing) and tube capture | Included |
+| Lead-in circle, lead-in helix and vertical-column tube capture | Included |
+| Plan validity countdown, budget pre-check with one-click fix, failure reasons | Included |
 | Explicit measured CSV registration | Included |
 | Single-line saved-plan/check/replay | Included |
-| Live process logs and owned-process interruption | Included |
+| Live process logs (colour, errors-only filter, save) and owned-process interrupt/force stop | Included |
 | Nodes/controllers/joints/topics, RealSense/PCL launches | Included |
 | 3D mesh/robot/trajectory visualization | External RViz; no embedded viewer |
 | C++ multi-line saddle orchestration | CLI remains available; next integration |
@@ -258,7 +285,10 @@ change calibration flags, flash firmware, or guarantee material performance.
 
 `tests/test_gui_workflow.py` exercises mock/physical gates, rejected budgets,
 literal argv/path handling, plan invalidation, inherited ROS-domain selection,
-actual async subprocess output and SIGINT cancellation without ROS. The optional `tests/test_gui_desktop.py` smoke test uses a desktop/virtual
+actual async subprocess output and SIGINT cancellation without ROS.
+`tests/test_gui_reliability.py` covers every capture generator's argv and
+parameter types, the executor-mirroring budget check, plan-age parsing, failure
+reason extraction, time-bounded diagnostics and SIGTERM/SIGKILL escalation. The optional `tests/test_gui_desktop.py` smoke test uses a desktop/virtual
 display and fake commands, including simulated execution and STOP clients. It
 skips when DISPLAY is absent; on a normal Linux test host run
 `xvfb-run -a python3 -m unittest discover -s tests -p test_gui_desktop.py -v`. Neither substitutes

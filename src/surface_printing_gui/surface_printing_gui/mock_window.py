@@ -5,8 +5,11 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from .commands import ros_run
+import traceback
+
+from .commands import SHAPES, PLAN_MAX_AGE_SEC, ros_run
 from .mock_results import MockFeedback, path_length_mm, read_path, rehearsal_blockers
+from . import theme
 
 
 class MockWindow:
@@ -24,8 +27,10 @@ class MockWindow:
         self.cached_duration = None
         self.window = tk.Toplevel(app.root)
         self.window.title('UR5e | Mock motion verification | Domain 78')
-        self.window.geometry('1160x980')
-        self.window.minsize(960, 720)
+        width, height = theme.fit_window(self.window, 1180, 960)
+        self.window.geometry(f'{width}x{height}')
+        self.window.minsize(min(900, width), min(600, height))
+        self.window.configure(bg=theme.PALETTE['bg'])
         self.window.protocol('WM_DELETE_WINDOW', self.close)
         ttk.Label(self.window, text='MOCK HARDWARE  |  DOMAIN 78  |  EXTRUSION OFF',
                   style='Heading.TLabel', padding=14).pack(anchor='w')
@@ -35,45 +40,65 @@ class MockWindow:
         ttk.Label(self.window, textvariable=self.message, wraplength=1100, padding=12).pack(anchor='w')
         columns = ttk.Frame(self.window, padding=(14, 0))
         columns.pack(fill='both', expand=True)
-        controls = ttk.Frame(columns)
-        controls.pack(side='left', fill='y', padx=(0, 15))
+        holder = ttk.Frame(columns)
+        holder.pack(side='left', fill='y', padx=(0, 15))
+        scroller = tk.Canvas(holder, highlightthickness=0, width=356, bg=theme.PALETTE['bg'], borderwidth=0)
+        bar = ttk.Scrollbar(holder, orient='vertical', command=scroller.yview)
+        scroller.configure(yscrollcommand=bar.set)
+        bar.pack(side='right', fill='y')
+        scroller.pack(side='left', fill='y', expand=True)
+        controls = ttk.Frame(scroller)
+        scroller.create_window((0, 0), window=controls, anchor='nw', width=346)
+        controls.bind('<Configure>', lambda event: scroller.configure(scrollregion=scroller.bbox('all')))
+        theme.mark_scrollable(scroller)
         plots = ttk.Frame(columns)
         plots.pack(side='left', fill='both', expand=True)
         self.buttons = []
+        # Actions first so they stay visible on short screens; parameters follow.
         ttk.Checkbutton(controls, text='Physical drivers stopped; pump power off',
-                        variable=app.mock_isolated).pack(anchor='w', pady=6)
+                        variable=app.mock_isolated).pack(anchor='w', pady=(2, 6))
         for label, fn in [('Launch mock robot + RViz', app.launch_stack),
-                          ('Connect live mock state', self.connect)]:
+                          ('Connect live mock state', self.connect),
+                          ('1. Capture at current mock tip', app.capture_path),
+                          ('2. Plan + RViz preview', app.plan_path),
+                          ('3. Check saved plan', app.check_plan)]:
             self.button(controls, label, fn)
+        ttk.Checkbutton(controls, text='I reviewed the full path and RViz scene',
+                        variable=app.confirmed).pack(anchor='w', pady=6)
+        self.execute = self.button(controls, '4. Rehearse on mock hardware', self.rehearse)
+        self.execute.configure(style='Primary.TButton')
+        ttk.Button(controls, text='REQUEST MOCK ROBOT STOP', style='Danger.TButton',
+                   command=self.stop).pack(fill='x', pady=(6, 10))
+        ttk.Label(controls, text='Job parameters (shared with main window)', wraplength=330,
+                  style='Subheading.TLabel').pack(anchor='w', pady=(4, 2))
         form = ttk.Frame(controls)
         form.pack(fill='x')
+        form.columnconfigure(1, weight=1)
+        self.budget_entries = {}
         for key, label in [('shape', 'Shape'), ('size', 'Size / diameter (mm)'),
-                           ('height', 'Tube height (mm)'), ('pitch', 'Tube pitch (mm)'),
-                           ('tube_step', 'Tube spacing (mm)'), ('line', 'Line ID'),
+                           ('height', 'Height (mm)'), ('pitch', 'Pitch (mm)'),
+                           ('tube_step', 'Point spacing (mm)'), ('line', 'Line ID'),
                            ('speed', 'TCP speed (mm/s)'), ('duration', 'Duration budget (s)'),
-                           ('flow', 'Flow budget (mL/min)'), ('volume', 'Volume budget (mL)')]:
+                           ('step_rate_hz', 'Pulse rate (Hz; 0 = legacy)'),
+                           ('flow', 'Legacy flow (mL/min)'), ('volume', 'Legacy volume (mL)')]:
             row = form.grid_size()[1]
-            ttk.Label(form, text=label).grid(row=row, column=0, sticky='w', pady=3)
+            ttk.Label(form, text=label).grid(row=row, column=0, sticky='w', pady=2)
             if key == 'shape':
                 widget = ttk.Combobox(form, textvariable=app.variables[key],
-                                      values=('line', 'circle', 'square', 'tube'), state='readonly', width=12)
+                                      values=SHAPES, state='readonly', width=11)
             else:
-                widget = ttk.Entry(form, textvariable=app.variables[key], width=14)
-            widget.grid(row=row, column=1, padx=8, pady=3)
-        ttk.Label(controls, text='Other path/plan settings and file locations\nare shared with the main Path / Plan tabs.',
-                  style='Note.TLabel').pack(anchor='w', pady=6)
-        self.button(controls, '1. Capture at current mock tip', app.capture_path)
-        self.button(controls, '2. Plan + RViz preview', app.plan_path)
-        self.button(controls, '3. Check saved plan', app.check_plan)
-        ttk.Checkbutton(controls, text='I reviewed the full path and RViz scene',
-                        variable=app.confirmed).pack(anchor='w', pady=8)
-        self.execute = self.button(controls, '4. Rehearse on mock hardware', self.rehearse)
-        ttk.Button(controls, text='REQUEST MOCK ROBOT STOP', command=self.stop).pack(fill='x', pady=6)
+                widget = ttk.Entry(form, textvariable=app.variables[key], width=11)
+            widget.grid(row=row, column=1, sticky='ew', padx=(8, 0), pady=2)
+            if key in ('flow', 'volume'):
+                self.budget_entries[key] = widget
+        ttk.Label(controls, text='Lead-in, helix and column options, passes, angle and file locations '
+                  'are on the main Path / Plan tabs.', style='Note.TLabel', wraplength=330,
+                  justify='left').pack(anchor='w', pady=6)
         self.summary = tk.StringVar(value='No path loaded')
         ttk.Label(plots, textvariable=self.summary, wraplength=700).pack(anchor='w', pady=6)
         self.lock_reason = tk.StringVar(value='Rehearsal locked: checking prerequisites')
-        ttk.Label(plots, textvariable=self.lock_reason, wraplength=700,
-                  foreground='#9a3412').pack(anchor='w', pady=6)
+        self.lock_label = ttk.Label(plots, textvariable=self.lock_reason, wraplength=760, style='Lock.TLabel')
+        self.lock_label.pack(anchor='w', pady=6)
         self.canvas = tk.Canvas(plots, bg='#0c1726', highlightthickness=0, height=340)
         self.canvas.pack(fill='both', expand=True)
         self.live = tk.StringVar(value='No live feedback')
@@ -88,7 +113,8 @@ class MockWindow:
         self.progress.pack(fill='x', padx=14, pady=8)
         self.progress_text = tk.StringVar(value='No rehearsal run | progress is elapsed / planned time, not completion proof')
         ttk.Label(self.window, textvariable=self.progress_text, padding=(14, 0)).pack(anchor='w')
-        self.logs = tk.Text(self.window, height=6, bg='#0c1726', fg='#d5e3ee', wrap='word', state='disabled')
+        self.logs = tk.Text(self.window, height=6, bg='#0c1726', fg='#d5e3ee', wrap='word', state='disabled',
+                            font=theme.mono(9), relief='flat', padx=8, pady=6)
         self.logs.pack(fill='x', padx=14, pady=10)
         self.tick_after = self.window.after(100, self.tick)
 
@@ -145,7 +171,7 @@ class MockWindow:
             self.observed = False
             self.message.set('REHEARSING | motion is running on mock hardware; no pump output')
 
-    def finished_job(self, name, code):
+    def finished_job(self, name, code, reason=''):
         self.append(name, f'Exited with code {code}')
         if name == 'Execute plan':
             self.feedback.recording = False
@@ -154,7 +180,7 @@ class MockWindow:
             if self.cancelled:
                 result = 'STOP REQUESTED | rehearsal is not verified'
             elif code:
-                result = 'REHEARSAL FAILED | inspect output; fix and plan/check again'
+                result = 'REHEARSAL FAILED | ' + (reason or 'inspect output') + ' | fix and plan/check again'
             elif self.observed:
                 result = 'MOCK REHEARSAL COMPLETED | executor succeeded with live TCP/joint feedback'
             else:
@@ -164,7 +190,7 @@ class MockWindow:
         elif name == 'Mock telemetry':
             self.message.set('Live monitor stopped | reconnect to observe mock motion')
         elif code:
-            self.message.set(name + ' failed | inspect the output below')
+            self.message.set(name + ' failed | ' + (reason or 'inspect the output below'))
         else:
             self.message.set(name + ' completed | ' + self.app.plan_state.get())
 
@@ -217,8 +243,26 @@ class MockWindow:
             return None
 
     def tick(self):
-        if not self.window.winfo_exists():
+        try:
+            if not self.window.winfo_exists():
+                return
+        except tk.TclError:
             return
+        try:
+            self.refresh()
+        except Exception:  # noqa: BLE001 - the live view must keep updating
+            self.append('GUI', 'Display refresh error: ' +
+                        traceback.format_exc(limit=1).strip().splitlines()[-1])
+        finally:
+            try:
+                self.tick_after = self.window.after(250, self.tick)
+            except tk.TclError:
+                pass
+
+    def refresh(self):
+        legacy = self.app.get('step_rate_hz').strip() in ('0', '0.0')
+        for widget in self.budget_entries.values():
+            widget.configure(state='normal' if legacy else 'disabled')
         same = self.same_session()
         if not same:
             self.message.set('SESSION CHANGED | mock controls paused; this window cannot command physical hardware')
@@ -231,9 +275,11 @@ class MockWindow:
             signature = None
         blockers = rehearsal_blockers(same_session=same, busy=busy,
                                      isolated=self.app.mock_isolated.get(), confirmed=self.app.confirmed.get(),
-                                     feedback=self.feedback, gate=self.app.gate, signature=signature)
+                                     feedback=self.feedback, gate=self.app.gate, signature=signature,
+                                     expired=self.app.plan_expired())
         self.lock_reason.set('REHEARSAL LOCKED: ' + '; '.join(blockers) if blockers else
                              'READY: checked plan, review and fresh mock feedback available')
+        self.lock_label.configure(style='Lock.TLabel' if blockers else 'Ready.TLabel')
         self.execute.configure(state='disabled' if blockers else 'normal')
         self.update_path()
         fresh = self.feedback.fresh()
@@ -244,10 +290,16 @@ class MockWindow:
         tilt = self.feedback.data.get('nozzle_tilt_deg')
         if isinstance(tilt, (int, float)) and math.isfinite(tilt):
             self.live.set(self.live.get() + f' | Nozzle {tilt:.1f} deg from down')
+        joints = self.feedback.data.get('joints', {})
         for item in self.joints.get_children():
-            self.joints.delete(item)
-        for name, value in self.feedback.data.get('joints', {}).items():
-            self.joints.insert('', 'end', text=name, values=(f'{math.degrees(value):.2f}',))
+            if item not in joints:
+                self.joints.delete(item)
+        for name, value in joints.items():
+            text = (f'{math.degrees(value):.2f}',)
+            if self.joints.exists(name):
+                self.joints.item(name, values=text)
+            else:
+                self.joints.insert('', 'end', iid=name, text=name, values=text)
         duration = self.plan_duration()
         if self.started is not None:
             elapsed = time.monotonic() - self.started
@@ -260,14 +312,18 @@ class MockWindow:
             self.progress_text.set('Executor completed | live feedback observed | review the trace and RViz')
         else:
             self.progress['value'] = 0
-            self.progress_text.set(f'Planned duration: {duration:.2f}s | ' + self.app.plan_state.get()
-                                   if duration else self.app.plan_state.get())
+            info = self.app.current_plan_info() if self.app.gate.planned is not None else None
+            validity = ''
+            if info and info.get('age') is not None:
+                left = PLAN_MAX_AGE_SEC - 15 - info['age']
+                validity = f' | plan valid for {theme.duration(left)}' if left > 0 else ' | plan EXPIRED, plan again'
+            self.progress_text.set((f'Planned duration: {duration:.2f}s{validity} | ' if duration else '') +
+                                   self.app.plan_state.get())
         if self.started is None and self.job_key is not None and self.job_key != self.app.job_key():
             self.observed = False
             self.job_key = None
             self.message.set('JOB CHANGED | previous rehearsal applies only to the previous files/settings')
         self.draw(fresh)
-        self.tick_after = self.window.after(250, self.tick)
 
     def draw(self, fresh):
         canvas = self.canvas
@@ -312,6 +368,9 @@ class MockWindow:
         job = self.app.processes.jobs.get('Mock telemetry')
         if job and job.session == self.session:
             self.app.processes.interrupt('Mock telemetry')
-        self.window.after_cancel(self.tick_after)
+        try:
+            self.window.after_cancel(self.tick_after)
+        except tk.TclError:
+            pass
         self.app.mock_window = None
         self.window.destroy()

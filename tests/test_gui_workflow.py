@@ -35,7 +35,8 @@ class GUIWorkflow(unittest.TestCase):
     def test_physical_confirmation_and_budget_limits(self):
         with self.assertRaises(ValueError):
             execution(self.physical, self.plan, True, False, False, 1, 60, 1)
-        for flow, seconds, volume in [(1, 300, 1), (6, 60, 1), (1, 60, 6), ('nan', 60, 1)]:
+        # Long documented lead/helix/column runs need up to 900 s; above that is refused.
+        for flow, seconds, volume in [(1, 901, 1), (6, 60, 1), (1, 60, 6), ('nan', 60, 1)]:
             with self.assertRaises(ValueError):
                 execution(self.physical, self.plan, True, True, True, flow, seconds, volume)
         with self.assertRaises(ValueError):

@@ -561,7 +561,7 @@ ros2 run surface_printing_gui printing_gui \
 |---|---|
 | Session | Mock/physical mode and domain, robot calibration/IPs, robot/RViz and syringe launches, preflight and owned-process shutdown |
 | Geometry | Inspect/prepare/filter/normalize mesh, generate raster, validate/scale job, generate a test saddle |
-| Path | Capture live line/circle/square/tube; convert object-mm CSV with an explicit measured world pose |
+| Path | Capture live line/circle/square/tube and lead-in circle/helix/column-tube paths; convert object-mm CSV with an explicit measured world pose |
 | Plan & Print | Plan one line, preview in RViz, check saved plan, then bounded rehearsal or physical extrusion |
 | Syringe | Finite dispense/retract actions, STOP and status |
 | Diagnostics | Nodes/controllers/joints/topics and optional RealSense/PCL launches |
