@@ -146,7 +146,7 @@ ros2 run surface_printing execute_surface_print --ros-args \
   -p hardware_confirmed:=true
 ```
 
-The plan expires after five minutes and must start from the current joint state.
+The plan expires after 20 minutes (`max_plan_age_sec`) and must start from the current joint state.
 If anything moves unexpectedly, use the robot stop and cut syringe-driver power.
 Do not enable extrusion or run the saddle on hardware in this first session.
 

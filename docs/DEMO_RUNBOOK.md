@@ -110,7 +110,7 @@ ros2 run surface_printing execute_surface_print
 ```
 
 The last command is CHECK ONLY by default. Inspect the complete path in RViz.
-Plans expire after five minutes and bind to the live URDF/SRDF hash. Execution
+Plans expire after 20 minutes (`max_plan_age_sec`, up to 3600 s) and bind to the live URDF/SRDF hash. Execution
 rechecks sampled states against the current planning scene and robot start.
 All planning must succeed; partial Cartesian paths are rejected. A missing
 Cartesian speed field in `moveit_msgs` fails explicitly rather than ignoring it.

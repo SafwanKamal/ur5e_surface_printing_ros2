@@ -92,7 +92,7 @@ slider mid-print. If robot placement/model/scene changes, capture/plan again.
 ## Execute with extrusion (explicitly commands hardware)
 
 The executor uses the saved, previewed plan; it does not replan or command an
-approach. It rejects changed models, stale plans (over five minutes), changed
+approach. It rejects changed models, stale plans (over 20 minutes by default), changed
 start joints or invalid current collisions. Syringe flow starts after measured
 robot progress and stops at completion/fault. Existing watchdog and volume/time
 limits remain active. There is no automatic final retract.

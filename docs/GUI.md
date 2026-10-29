@@ -135,14 +135,14 @@ gate. It never enables pump launch or extrusion.
    the nozzle downward within 15 degrees. Choose shape/size and tube dimensions,
    then **1. Capture at current mock tip**. The captured tube tip is on the
    circumference; its center is diameter/2 toward world -X.
-   For the nominal 10 mm diameter, 1 mm high, 0.5 mm pitch tube at 1 mm/s, the
-   default 100 s duration budget is enough (the plan is about 63.7 s). The
-   executor validates budgets even when mock extrusion is off and adds a 3 s stop
-   reserve at execution time. After planning, the console compares the saved
-   plan with your budgets. If they are too small, it names the minimum, refuses
-   the check, and offers **Apply suggested budgets and re-plan**. Flow/volume
-   budgets apply only when the pulse rate is 0 (legacy flow); otherwise they are
-   greyed out.
+   For the nominal 10 mm diameter, 1 mm high, 0.5 mm pitch tube at 1 mm/s the
+   plan is about 63.7 s. The executor validates budgets even when mock extrusion
+   is off and adds a 3 s stop reserve. With the default automatic duration
+   budget the console sends plan + 8 s. With a manual budget it names the
+   minimum before Check and offers **Apply suggested budgets and re-plan**.
+   Flow/volume budgets apply only when the pulse rate is 0 (legacy flow).
+   Shape dimensions and orientation are edited in the main window's Path
+   designer (**Edit dimensions / orientation…**).
 5. Click **2. Plan + RViz preview** and review the complete arm/tool trajectory in
    RViz. Click **3. Check saved plan** and acknowledge the review checkbox.
 6. Click **4. Rehearse on mock hardware**. Blue is the requested world-meter CSV
@@ -192,14 +192,19 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    moves the output into the input field and proposes a new, unused output name. Set the projection plane/patch,
    generate the object-mm raster, and validate it. Scaling operates on the mesh
    and CSV together. For a test saddle choose an `.stl` output filename.
-3. **Path:** either capture a path at the live nozzle pose, or convert an
-   object-mm raster (original or scaled, selectable) with a measured
-   normalized-object-to-world pose. Capture shapes are line, circle, square
-   (with passes, in-plane rotation and point spacing), tube, and the lead-in
-   generators `lead_circle`, `lead_helix` and `column_tube` with their
-   documented parameters ([LEAD_CIRCLE](LEAD_CIRCLE.md), [LEAD_HELIX](LEAD_HELIX.md),
-   [COLUMN_TUBE](COLUMN_TUBE.md)). Only the fields the selected shape uses are
-   shown, and switching shape loads that generator's documented defaults.
+3. **Path:** design a path in the **Path designer** and generate it at the live
+   nozzle pose, or convert an object-mm raster (original or scaled, selectable)
+   with a measured normalized-object-to-world pose. The designer offers line,
+   rectangle, square, circle, arc, polygon, spiral, zigzag (raster fill), tube,
+   `lead_circle`, `lead_helix`, `column_tube` and free waypoints. Every
+   dimension is an editable number (not a preset), and switching shape keeps
+   what you last typed for that shape (**Defaults** restores the documented
+   values). Orient the structure with a base plane (xy, xz, yz), a mirror, and
+   yaw/pitch/roll sliders about the nozzle tip, plus quick presets. The preview
+   (top, side and 3D) and statistics (points, length, extent, estimated time)
+   update as you type. **Generate path at current nozzle pose** runs
+   `make_custom_path`, which uses the same geometry code as the preview. See
+   [PATH_DESIGNER](PATH_DESIGNER.md).
    Conversion applies that transform once to positions and quaternions. The
    default pose values are syntax examples, not an estimated registration.
 4. **Plan & Print:** choose one line, TCP speed and joint scaling. Plan to the
@@ -207,9 +212,12 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    step. A successful plan **and** check for the exact same session, file contents
    and parameters unlock execution. Review/acknowledge the checklist, then start
    a mock rehearsal or explicitly selected physical motion/extrusion.
-   The duration budget accepts up to 900 s (as in the lead/helix/column
-   runbooks), and the start tolerance (0.001–0.03 rad, default 0.01) is passed
-   to the executor. The executor refuses plans older than 5 minutes. The toolbar
+   **Line ID** lists the lines found in the world CSV with their point counts.
+   **Target TCP speed** (optional) sets the steady deposition speed below the
+   maximum. By default the duration budget is sized from the saved plan (plan
+   + 3 s stop reserve + 5 s); untick that option to type your own (up to
+   3600 s). The start tolerance (0.001–0.03 rad, default 0.01) is passed to the
+   executor. Plans expire after 20 minutes (`max_plan_age_sec`). The toolbar
    counts down the remaining validity, and Execute/Rehearse lock 15 s before
    expiry. The step strip (Path › Plan › Check › Reviewed › Execute) shows where
    the job stands. When a step fails, the footer shows the reason extracted from
@@ -264,9 +272,9 @@ hardware clients from other terminals.
 | Finite syringe dispense/retract and STOP | Included |
 | Mesh inspect/prepare/largest-component/normalize | Included |
 | Raster generation/validation, aligned scaling, test saddle | Included |
-| Live line/circle/square (passes, angle, spacing) and tube capture | Included |
-| Lead-in circle, lead-in helix and vertical-column tube capture | Included |
-| Plan validity countdown, budget pre-check with one-click fix, failure reasons | Included |
+| Path designer: 13 parametric shapes, base plane + yaw/pitch/roll, live 3-view preview | Included |
+| Lead-in circle, lead-in helix and vertical-column tube (also orientable) | Included |
+| Line list from CSV, target speed, auto duration budget, 20-min plan validity countdown, failure reasons | Included |
 | Explicit measured CSV registration | Included |
 | Single-line saved-plan/check/replay | Included |
 | Live process logs (colour, errors-only filter, save) and owned-process interrupt/force stop | Included |

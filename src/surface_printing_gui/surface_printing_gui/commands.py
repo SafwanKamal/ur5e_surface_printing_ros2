@@ -161,21 +161,55 @@ def capture(session, shape, size, plane, direction, output, height, pitch, step,
                    frame_id='world', link_name='probe_tcp', output_path=output)
 
 
-def plan(csv, output, line, speed, velocity, acceleration, step):
+def plan(csv, output, line, speed, velocity, acceleration, step, average=None):
+    """Plan one line. ``speed`` is the TCP maximum; ``average`` the steady target."""
+    maximum = number(speed, 'TCP speed', 0.1, 10)
+    extra = {}
+    if average not in (None, ''):
+        target = number(average, 'Target TCP speed', 0.1, 10)
+        if target > maximum:
+            raise ValueError('Target TCP speed cannot exceed the maximum TCP speed')
+        extra['average_cartesian_speed_mm_s'] = target
     return ros_run('surface_printing', 'plan_surface_path',
                    csv_path=path(csv, 'World-meter CSV', True),
                    output_path=path(output, 'Saved plan'), frame_id='world',
                    link_name='probe_tcp', group_name='ur_manipulator',
                    line_id=integer(line, 'Line ID', 0, 100000),
-                   cartesian_speed_mm_s=number(speed, 'TCP speed', 0.1, 10),
+                   cartesian_speed_mm_s=maximum,
                    velocity_scale=number(velocity, 'Velocity scale', 0.0001, 1),
                    acceleration_scale=number(acceleration, 'Acceleration scale', 0.0001, 1),
-                   eef_step=number(step, 'EEF step', 0.00001, 0.01))
+                   eef_step=number(step, 'EEF step', 0.00001, 0.01), **extra)
 
 
-MAX_DURATION_SEC = 900  # Matches the documented lead/helix/column-tube runbooks.
+def custom_capture(session, spec_file, output):
+    """Capture a parametric/oriented path (see surface_printing.path_builder)."""
+    return ros_run('surface_printing', 'make_custom_path',
+                   spec_path=path(spec_file, 'Path spec', True),
+                   output_path=path(output, 'Path CSV'), simulation=session.simulation)
+
+
+def auto_duration(plan_seconds, margin=5.0):
+    """Duration budget sized from the saved plan: plan + stop reserve + margin."""
+    return min(MAX_DURATION_SEC, math.ceil(plan_seconds + STOP_RESERVE_SEC + margin))
+
+
+def csv_lines(filename):
+    """{line_id: point count} for a world CSV; empty when unreadable."""
+    import csv as _csv
+    counts = {}
+    try:
+        with Path(filename).expanduser().open(newline='') as handle:
+            for row in _csv.DictReader(handle):
+                key = int(float(row.get('line_id') or 0))
+                counts[key] = counts.get(key, 0) + 1
+    except (OSError, ValueError, TypeError):
+        return {}
+    return counts
+
+
+MAX_DURATION_SEC = 3600  # Executor runaway deadline; the GUI sizes it from the plan by default.
 STOP_RESERVE_SEC = 3.0  # The executor adds this to the plan before checking budgets.
-PLAN_MAX_AGE_SEC = 300  # The executor refuses plans older than this.
+PLAN_MAX_AGE_SEC = 1200  # Passed to the executor as max_plan_age_sec (20 minutes).
 
 
 def execution(session, trajectory, execute, extrude, confirmed, flow, seconds, volume,
@@ -196,7 +230,7 @@ def execution(session, trajectory, execute, extrude, confirmed, flow, seconds, v
                    simulation=session.simulation, execute=execute, extrude=extrude,
                    hardware_confirmed=bool(confirmed and not session.simulation),
                    max_duration_sec=number(seconds, 'Duration budget', 0.01, MAX_DURATION_SEC),
-                   **settings)
+                   max_plan_age_sec=float(PLAN_MAX_AGE_SEC), **settings)
 
 
 def budget_problems(plan_seconds, seconds, step_rate_hz, max_pulses, flow, volume):
@@ -243,9 +277,12 @@ def read_plan_info(filename, now=None):
             return None
     except Exception:  # noqa: BLE001 - any unreadable plan is simply 'unknown'
         return None
+    check = data.get('tcp_speed_check') if isinstance(data.get('tcp_speed_check'), dict) else {}
     info = {'duration': duration, 'created': None, 'age': None,
             'points': None, 'line_id': data.get('line_id'),
-            'speed': data.get('average_cartesian_speed_mm_s', data.get('cartesian_speed_mm_s'))}
+            'speed': data.get('average_cartesian_speed_mm_s', data.get('cartesian_speed_mm_s')),
+            'coverage': check.get('coverage_fraction'), 'peak': check.get('after_peak_mm_s'),
+            'length': check.get('path_length_mm')}
     try:
         info['created'] = float(data['created_unix_sec'])
         info['age'] = (time.time() if now is None else now) - info['created']

@@ -721,7 +721,7 @@ ros2 run surface_printing execute_surface_print --ros-args \
 ```
 
 Full Cartesian completion, continuity/wrist checks, sampled TCP speed checks and
-current scene validation are required. Plans expire after five minutes and bind
+current scene validation are required. Plans expire after 20 minutes (`max_plan_age_sec`) and bind
 to the live URDF/SRDF hash and starting joints. The Python route plans a single
 line from the current start rather than inserting an automatic approach.
 
@@ -1177,7 +1177,7 @@ Purpose:
 | Package | Executables / interfaces | Effect |
 |---|---|---|
 | `surface_printing_gui` | `printing_gui` | Desktop console; starts no hardware automatically |
-| `surface_printing` | `make_demo_path`, `make_tube_path`, `convert_surface_csv` | Capture/generate/register files without motion |
+| `surface_printing` | `make_demo_path`, `make_tube_path`, `make_custom_path`, `convert_surface_csv` | Capture/generate/register files without motion; `make_custom_path` writes any parametric, oriented shape ([PATH_DESIGNER](docs/PATH_DESIGNER.md)) |
 | `surface_printing` | `plan_surface_path`, `hardware_preflight` | Plan-only / read-only hardware checks |
 | `surface_printing` | `execute_surface_print` | Check-only by default; explicit mode can move robot/pump |
 | `syringe_controller` | `syringe_serial_node` | Serial pump services/actions; run via `syringe.launch.py` |

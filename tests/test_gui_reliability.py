@@ -100,7 +100,8 @@ class Budgets(unittest.TestCase):
     def test_duration_limit_and_start_tolerance(self):
         argv = execution(self.mock, self.plan, False, False, False, 1, MAX_DURATION_SEC, 1, 200, 0, 0.005)
         p = params(argv)
-        self.assertEqual(p['max_duration_sec'], '900.0')
+        self.assertEqual(p['max_duration_sec'], '3600.0')
+        self.assertEqual(p['max_plan_age_sec'], '1200.0')
         self.assertEqual(p['start_tolerance_rad'], '0.005')
         self.assertNotIn('start_tolerance_rad', params(execution(self.mock, self.plan, False, False, False,
                                                                  1, 60, 1, 200, 0)))
@@ -148,7 +149,7 @@ class PlanInfoAndFailures(unittest.TestCase):
                     feedback=feedback, gate=gate, signature=sig)
         self.assertFalse(any('expired' in r for r in rehearsal_blockers(**base)))
         self.assertTrue(any('expired' in r for r in rehearsal_blockers(**base, expired=True)))
-        self.assertEqual(PLAN_MAX_AGE_SEC, 300)
+        self.assertEqual(PLAN_MAX_AGE_SEC, 1200)
 
 
 class ProcessControl(unittest.TestCase):

@@ -13,25 +13,13 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import traceback
 
-from .commands import (Session, PlanGate, SHAPES, SHAPE_FIELDS, PLAN_MAX_AGE_SEC,
-                       budget_problems, bounded, capture, convert, dispense, execution,
+from .commands import (Session, PlanGate, PLAN_MAX_AGE_SEC, MAX_DURATION_SEC,
+                       auto_duration, budget_problems, bounded, convert, csv_lines, dispense, execution,
                        failure_reason, integer, number, path, plan, read_plan_info,
                        ros_run, stop_commands)
 from .processes import ProcessManager
 from . import theme
 
-# Documented generator defaults, loaded when the operator switches shape.
-SHAPE_DEFAULTS = {
-    'line': {'spacing': '1', 'passes': '1', 'path_angle': '0'},
-    'circle': {'spacing': '1', 'passes': '1', 'path_angle': '0'},
-    'square': {'spacing': '1', 'passes': '1', 'path_angle': '0'},
-    'tube': {'height': '1', 'pitch': '0.5', 'tube_step': '0.25'},
-    'lead_circle': {'lead_in': '10', 'inner_diameter': '2', 'bead_width': '0.5', 'spacing': '0.1', 'passes': '1'},
-    'lead_helix': {'lead_in': '10', 'inner_diameter': '2', 'bead_width': '0.5', 'height': '10',
-                   'pitch': '0.5', 'tube_step': '0.1'},
-    'column_tube': {'lead_in': '10', 'inner_diameter': '10', 'bead_width': '0.5', 'height': '3',
-                    'overlap': '0.2', 'column_count': '0', 'tube_step': '0.1'},
-}
 PAGES = ('1  Session', '2  Geometry', '3  Path', '4  Plan & Print', '5  Syringe', '6  Diagnostics')
 # Keep the plan expiry margin so the executor's own 300 s age test cannot race us.
 EXPIRY_MARGIN_SEC = 15
@@ -93,9 +81,8 @@ class PrintingApp:
         for key in self.job_fields:
             self.variables[key].trace_add('write', self.invalidate)
         self.variables['mode'].trace_add('write', self.mode_changed)
-        self.variables['shape'].trace_add('write', self.shape_changed)
         self.variables['step_rate_hz'].trace_add('write', self.rate_changed)
-        self.shape_changed()
+        self.variables['duration_auto'].trace_add('write', self.rate_changed)
         self.rate_changed()
         theme.enable_wheel_scrolling(root)
         self.root.protocol('WM_DELETE_WINDOW', self.close)
@@ -228,12 +215,13 @@ class PrintingApp:
                 row=row+1, column=0, columnspan=3, sticky='w', pady=(0, 8))
 
     def field(self, parent, key, label, default='', choices=None, browse=None, numeric=None, width=None,
-              stretch=True):
+              stretch=True, editable=False):
         var = self.variables.setdefault(key, tk.StringVar(value=default))
         row = parent.grid_size()[1]
         text = ttk.Label(parent, text=label)
         text.grid(row=row, column=0, sticky='w', padx=(0, 15), pady=3)
-        widget = (ttk.Combobox(parent, textvariable=var, values=choices, state='readonly', width=width or 18)
+        widget = (ttk.Combobox(parent, textvariable=var, values=choices, width=width or 18,
+                               state='normal' if editable else 'readonly')
                   if choices else ttk.Entry(parent, textvariable=var, width=width or 18))
         widget.grid(row=row, column=1, sticky='ew' if stretch else 'w', pady=3)
         widgets = [text, widget]
@@ -524,84 +512,35 @@ class PrintingApp:
     def path_page(self):
         p = self.pages['3  Path']
         cols = self.columns(p)
-        cap = self.card(cols, 'Capture at the current nozzle pose', 'Writes a path CSV starting at the live nozzle '
-                        'tip; it never moves the robot. Tube, helix and column paths need the nozzle pointing '
-                        'down within 15°. Only the fields used by the selected shape are shown.',
-                        column=0, padx=(0, 8))
-        self.field(cap, 'shape', 'Shape', 'line', choices=SHAPES)
-        fields = [('size', 'Size / diameter (mm)', '5', (0.1, 100)),
-                  ('lead_in', 'Lead-in toward −X (mm)', '10', (0, 100)),
-                  ('inner_diameter', 'Target inner diameter (mm)', '2', (0.01, 100)),
-                  ('bead_width', 'Measured bead width (mm)', '0.5', (0, 10)),
-                  ('height', 'Height (mm)', '1', (0.01, 100)),
-                  ('pitch', 'Pitch (mm)', '0.5', (0.01, 100)),
-                  ('overlap', 'Strand overlap fraction', '0.2', (0, 0.99)),
-                  ('column_count', 'Column count (0 = auto, even ≥4)', '0', (0, 100000, True)),
-                  ('tube_step', 'Point spacing (mm)', '0.25', (0.01, 1)),
-                  ('spacing', 'Point spacing (mm)', '1', (0.1, 2)),
-                  ('passes', 'Passes', '1', (1, 100, True)),
-                  ('angle', 'Rotation in plane (degrees)', '0', (-360, 360))]
-        for key, label, default, bounds in fields:
-            if key == 'angle':
-                self.variables.setdefault('path_angle', tk.StringVar(value=default))
-                self.field(cap, 'path_angle', label, default, numeric=bounds)
-            else:
-                self.field(cap, key, label, default, numeric=bounds)
-        self.field(cap, 'plane', 'Plane', 'xy', choices=('xy', 'xz', 'yz'))
-        self.field(cap, 'direction', 'Direction', '-1', choices=('-1', '1'))
-        self.field(cap, 'world_csv', 'World-meter path CSV', '/tmp/demo_path.csv', browse='save')
-        self.capture_buttons = self.buttons(cap, [('Capture path', self.capture_path)], primary=('Capture path',))
-        self.capture_hint = tk.StringVar(value='')
-        ttk.Label(cap, textvariable=self.capture_hint, style='Note.TLabel', wraplength=520,
-                  justify='left').grid(row=cap.grid_size()[1], column=0, columnspan=3, sticky='w')
-        reg = self.card(cols, 'Register an offline object path', 'Input is the object-mm CSV from Geometry. Enter '
+        left = self.card(cols, 'Path designer', 'Choose a shape, set any dimensions and orient it; the preview '
+                         'updates as you type. “Generate” captures the live nozzle tip and writes the path there. '
+                         'It never moves the robot.', column=0, padx=(0, 8))
+        right = self.card(cols, 'Preview (relative to the nozzle tip, world axes)', column=1, row=0, padx=(8, 0))
+        from .designer import PathDesigner
+        self.designer = PathDesigner(self, left, right)
+        self.field(right, 'world_csv', 'World-meter path CSV', '/tmp/demo_path.csv', browse='save')
+        self.capture_buttons = self.buttons(right, [('Generate path at current nozzle pose', self.capture_path)],
+                                            primary=('Generate path at current nozzle pose',))
+        reg = self.card(p, 'Register an offline object path', 'Input is the object-mm CSV from Geometry. Enter '
                         'a measured normalized-object-to-world pose. Conversion is applied once and does not '
-                        'locate the object.', column=1, row=0, padx=(8, 0))
+                        'locate the object.')
         self.variables.setdefault('register_source', tk.StringVar(value='raster'))
-        self.field(reg, 'register_source', 'Object CSV to register', 'raster', choices=('raster', 'scaled'))
-        for key, label, default in [('object_x', 'Object X (m)', '0.55'), ('object_y', 'Object Y (m)', '-0.25'),
-                                    ('object_z', 'Object Z (m)', '0.10'), ('object_roll', 'Roll (degrees)', '0'),
-                                    ('object_pitch', 'Pitch (degrees)', '0'), ('object_yaw', 'Yaw (degrees)', '0')]:
-            self.field(reg, key, label, default, numeric=(None, None))
+        self.field(reg, 'register_source', 'Object CSV to register', 'raster', choices=('raster', 'scaled'),
+                   stretch=False)
+        grid = ttk.Frame(reg)
+        grid.grid(row=reg.grid_size()[1], column=0, columnspan=3, sticky='ew')
+        for index, (key, label, default) in enumerate(
+                [('object_x', 'X (m)', '0.55'), ('object_y', 'Y (m)', '-0.25'), ('object_z', 'Z (m)', '0.10'),
+                 ('object_roll', 'Roll (°)', '0'), ('object_pitch', 'Pitch (°)', '0'), ('object_yaw', 'Yaw (°)', '0')]):
+            var = self.variables.setdefault(key, tk.StringVar(value=default))
+            ttk.Label(grid, text=label).grid(row=0, column=2 * index, sticky='w', padx=(0 if index == 0 else 12, 4))
+            entry = ttk.Entry(grid, textvariable=var, width=8)
+            entry.grid(row=0, column=2 * index + 1, sticky='w')
+            theme.live_validate(entry, var, (None, None))
         self.buttons(reg, [('Convert object CSV → world CSV', self.convert_path)])
 
-    def shape_changed(self, *args):
-        shape = self.get('shape')
-        shown = set(SHAPE_FIELDS.get(shape, ()))
-        optional = ('size', 'lead_in', 'inner_diameter', 'bead_width', 'height', 'pitch', 'overlap',
-                    'column_count', 'tube_step', 'spacing', 'passes', 'path_angle', 'plane', 'direction')
-        for key in optional:
-            visible = (key if key != 'path_angle' else 'angle') in shown
-            for widget in self.field_rows.get(key, ()):
-                widget.grid() if visible else widget.grid_remove()
-        if shape != getattr(self, '_last_shape', shape):
-            for key, value in SHAPE_DEFAULTS.get(shape, {}).items():
-                self.variables[key].set(value)
-        self._last_shape = shape
-        hints = {
-            'line': 'Straight segment in the chosen plane; passes alternate direction.',
-            'circle': 'Starts at the current tip (left-most point of the circle).',
-            'square': 'Closed square starting at the current tip.',
-            'tube': 'XY helix rising in +Z; centre is diameter/2 toward world −X.',
-            'lead_circle': 'Straight lead-in toward −X, then circle(s). Path diameter = inner + bead width.',
-            'lead_helix': 'Straight lead-in toward −X, then an XY helix rising in +Z.',
-            'column_tube': 'Lead-in, then alternating vertical strands around the tube wall.',
-        }
-        if hasattr(self, 'capture_hint'):
-            self.capture_hint.set(hints.get(shape, ''))
-
-    def capture_options(self):
-        return dict(passes=self.get('passes'), angle=self.get('path_angle'), spacing=self.get('spacing'),
-                    lead_in=self.get('lead_in'), inner_diameter=self.get('inner_diameter'),
-                    bead_width=self.get('bead_width'), overlap=self.get('overlap'),
-                    column_count=self.get('column_count'))
-
     def capture_path(self):
-        argv = capture(self.session(), self.get('shape'), self.get('size'), self.get('plane'),
-                       self.get('direction'), self.get('world_csv'), self.get('height'), self.get('pitch'),
-                       self.get('tube_step'), **self.capture_options())
-        self.invalidate()
-        self.run('Capture path', argv)
+        self.designer.generate()
 
     def convert_path(self):
         source = self.get('scaled_csv') if self.get('register_source') == 'scaled' else self.get('object_csv')
@@ -617,8 +556,13 @@ class PrintingApp:
         left = self.card(cols, '1 · Plan and check', 'Uses the world-meter CSV from Path. Position the nozzle at '
                          'its start, add collisions in RViz, then plan. No approach, retract or return is added.',
                          column=0, padx=(0, 8))
-        for key, label, default, bounds in [('line', 'Line ID', '0', (0, 100000, True)),
-                                            ('speed', 'TCP speed (mm/s)', '1', (0.1, 10)),
+        self.field(left, 'line', 'Line ID', '0', choices=('0',), editable=True)
+        self.line_note = tk.StringVar(value='')
+        ttk.Label(left, textvariable=self.line_note, style='Note.TLabel').grid(
+            row=left.grid_size()[1], column=1, columnspan=2, sticky='w')
+        self.line_key = None
+        for key, label, default, bounds in [('speed', 'Max TCP speed (mm/s)', '1', (0.1, 10)),
+                                            ('avg_speed', 'Target TCP speed (mm/s; blank = max)', '', (0.1, 10, False, True)),
                                             ('velocity', 'Velocity scaling', '0.01', (0.0001, 1)),
                                             ('acceleration', 'Acceleration scaling', '0.01', (0.0001, 1)),
                                             ('eef_step', 'EEF step (m)', '0.001', (0.00001, 0.01))]:
@@ -638,13 +582,18 @@ class PrintingApp:
         self.budget_fix.grid_remove()
         self.budget_suggestion = {}
         right = self.card(cols, '2 · Rehearse or print', 'Execution repeats model/start/scene/speed checks. '
-                          'Plans expire 5 minutes after planning. A run consumes the plan.',
+                          f'Plans expire {PLAN_MAX_AGE_SEC // 60} minutes after planning. A run consumes the plan.',
                           column=1, row=0, padx=(8, 0))
         self.field(right, 'step_rate_hz', 'Pulse frequency (Hz; 0 = legacy flow)', '200', numeric=(0, 5000, True))
         self.field(right, 'max_pulses', 'Pulse budget (0 = no count cap)', '0', numeric=(0, 2147483647, True))
         self.field(right, 'flow', 'Legacy flow (mL/min)', '1', numeric=(0.001, 5))
         self.field(right, 'volume', 'Legacy volume budget (mL)', '1', numeric=(0.001, 5))
-        self.field(right, 'duration', 'Duration budget (s, ≤900)', '100', numeric=(0.01, 900))
+        self.variables.setdefault('duration_auto', tk.StringVar(value='1'))
+        auto = ttk.Checkbutton(right, text='Size the duration budget from the plan (plan + 8 s)',
+                               variable=self.variables['duration_auto'], onvalue='1', offvalue='0')
+        auto.grid(row=right.grid_size()[1], column=0, columnspan=3, sticky='w', pady=(2, 0))
+        self.field(right, 'duration', f'Duration budget (s, ≤{MAX_DURATION_SEC})', '100',
+                   numeric=(0.01, MAX_DURATION_SEC))
         self.field(right, 'start_tolerance', 'Start tolerance (rad)', '0.01', numeric=(0.001, 0.03))
         self.checkbox(right, 'I reviewed the full RViz path, calibration, scene,\ncontroller and physical stop setup',
                       self.confirmed)
@@ -654,16 +603,18 @@ class PrintingApp:
         self.execute_button.configure(state='disabled')
         self.confirmed.trace_add('write', self.update_execute_button)
         self.extrude.trace_add('write', self.update_execute_button)
-        self.job_fields = ('mode', 'domain', 'workspace', 'world_csv', 'trajectory', 'line', 'speed', 'velocity',
-                           'acceleration', 'eef_step', 'flow', 'duration', 'volume', 'step_rate_hz', 'max_pulses',
-                           'start_tolerance')
+        self.job_fields = ('mode', 'domain', 'workspace', 'world_csv', 'trajectory', 'line', 'speed', 'avg_speed',
+                           'velocity', 'acceleration', 'eef_step', 'flow', 'duration', 'duration_auto', 'volume',
+                           'step_rate_hz', 'max_pulses', 'start_tolerance')
 
     def rate_changed(self, *args):
         try:
             legacy = float(self.get('step_rate_hz')) == 0
         except ValueError:
             legacy = False
-        for key, enabled in (('flow', legacy), ('volume', legacy), ('max_pulses', not legacy)):
+        auto = self.variables.get('duration_auto') is not None and self.get('duration_auto') == '1'
+        for key, enabled in (('flow', legacy), ('volume', legacy), ('max_pulses', not legacy),
+                             ('duration', not auto)):
             widget = self.entries.get(key)
             if widget is not None:
                 widget.configure(state='normal' if enabled else 'disabled')
@@ -699,8 +650,37 @@ class PrintingApp:
         info = info or self.current_plan_info()
         if not info:
             return [], {}
-        return budget_problems(info['duration'], self.get('duration'), self.get('step_rate_hz'),
+        return budget_problems(info['duration'], self.duration_budget(info), self.get('step_rate_hz'),
                                self.get('max_pulses'), self.get('flow'), self.get('volume'))
+
+    def duration_budget(self, info=None):
+        """Seconds passed to the executor: auto-sized from the saved plan unless overridden."""
+        if self.get('duration_auto') == '1':
+            info = info or self.current_plan_info()
+            if info:
+                return str(auto_duration(info['duration']))
+        return self.get('duration')
+
+    def refresh_lines(self):
+        filename = Path(self.get('world_csv')).expanduser()
+        try:
+            stat = filename.stat()
+            key = (str(filename), stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            key = None
+        if key == self.line_key:
+            return
+        self.line_key = key
+        counts = csv_lines(filename) if key else {}
+        self.entries['line'].configure(values=[str(k) for k in sorted(counts)] or ['0'])
+        if counts:
+            shown = ', '.join(f'{k}: {n} pts' for k, n in list(sorted(counts.items()))[:6])
+            more = f' (+{len(counts) - 6} more)' if len(counts) > 6 else ''
+            self.line_note.set(f'{len(counts)} line(s) in CSV — {shown}{more}')
+            if self.get('line') not in {str(k) for k in counts}:
+                self.variables['line'].set(str(min(counts)))
+        else:
+            self.line_note.set('No readable world CSV yet' if key is None else 'CSV has no line rows')
 
     def refresh_budget_hint(self):
         try:
@@ -725,7 +705,7 @@ class PrintingApp:
 
     def plan_path(self):
         argv = plan(self.get('world_csv'), self.get('trajectory'), self.get('line'), self.get('speed'),
-                    self.get('velocity'), self.get('acceleration'), self.get('eef_step'))
+                    self.get('velocity'), self.get('acceleration'), self.get('eef_step'), self.get('avg_speed'))
         self.invalidate()
         submitted = self.job_key()
 
@@ -744,7 +724,8 @@ class PrintingApp:
         if sig is None or sig != self.gate.planned:
             raise ValueError('Create a fresh successful plan for this exact job first')
         if self.plan_expired():
-            raise ValueError('This plan is older than the executor accepts (5 minutes). Plan again.')
+            raise ValueError(f'This plan is older than the executor accepts ({PLAN_MAX_AGE_SEC // 60} minutes). '
+                             'Plan again.')
         problems, _ = self.check_budgets()
         if problems:
             self.refresh_budget_hint()
@@ -765,7 +746,7 @@ class PrintingApp:
     def execution_args(self, execute):
         return execution(self.session(), self.get('trajectory'), execute,
                          self.extrude.get() if execute else False, self.confirmed.get(),
-                         self.get('flow'), self.get('duration'), self.get('volume'),
+                         self.get('flow'), self.duration_budget(), self.get('volume'),
                          self.get('step_rate_hz'), self.get('max_pulses'), self.get('start_tolerance'))
 
     def execute_plan(self):
@@ -773,8 +754,8 @@ class PrintingApp:
             raise ValueError('Run Plan and Check successfully for this exact job before executing')
         if self.plan_expired():
             self.update_execute_button()
-            raise ValueError('This plan has expired (the executor accepts plans up to 5 minutes old). '
-                             'Plan and check again.')
+            raise ValueError(f'This plan has expired (the executor accepts plans up to '
+                             f'{PLAN_MAX_AGE_SEC // 60} minutes old). Plan and check again.')
         if not self.confirmed.get():
             raise ValueError('Review RViz and acknowledge the checklist first')
         if self.session().simulation and not self.mock_isolated.get():
@@ -1060,7 +1041,8 @@ class PrintingApp:
                 else:
                     self.expiry.set('Plan expired – plan again')
                     if self.gate.planned is not None and 'expired' not in self.plan_state.get():
-                        self.plan_state.set('Plan expired (executor accepts ≤5 min) | plan and check again')
+                        self.plan_state.set(f'Plan expired (executor accepts ≤{PLAN_MAX_AGE_SEC // 60} min) | '
+                                            'plan and check again')
             else:
                 self.expiry.set('')
             if info:
@@ -1070,6 +1052,11 @@ class PrintingApp:
                     + (f', {info["points"]} trajectory points' if info.get('points') else '')
                     + (f', {float(speed):g} mm/s' if isinstance(speed, (int, float)) else '')
                     + (f', line {info["line_id"]}' if info.get('line_id') is not None else '')
+                    + (f'\nPlanned speed: peak {info["peak"]:.2f} mm/s, {100 * info["coverage"]:.0f}% of the path '
+                       f'within ±5% of target' if isinstance(info.get('peak'), (int, float)) and
+                       isinstance(info.get('coverage'), (int, float)) else '')
+                    + (f'\nDuration budget sent: {self.duration_budget(info)} s'
+                       if self.get('duration_auto') == '1' else '')
                     + ('' if self.gate.planned is not None else ' (not from this session’s current job)'))
             else:
                 self.plan_summary.set('No plan yet.')
@@ -1080,6 +1067,7 @@ class PrintingApp:
             self.update_execute_button()
             self.refresh_jobs()
             self.update_indicators()
+            self.refresh_lines()
         except Exception:  # noqa: BLE001 - a display refresh must never stop the clock
             self.log('GUI', 'Display refresh error: ' + traceback.format_exc(limit=1).strip().splitlines()[-1], tag='error')
         finally:

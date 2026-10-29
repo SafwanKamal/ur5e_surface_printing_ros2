@@ -7,7 +7,7 @@ from tkinter import ttk
 
 import traceback
 
-from .commands import SHAPES, PLAN_MAX_AGE_SEC, ros_run
+from .commands import PLAN_MAX_AGE_SEC, ros_run
 from .mock_results import MockFeedback, path_length_mm, read_path, rehearsal_blockers
 from . import theme
 
@@ -75,25 +75,27 @@ class MockWindow:
         form.pack(fill='x')
         form.columnconfigure(1, weight=1)
         self.budget_entries = {}
-        for key, label in [('shape', 'Shape'), ('size', 'Size / diameter (mm)'),
-                           ('height', 'Height (mm)'), ('pitch', 'Pitch (mm)'),
-                           ('tube_step', 'Point spacing (mm)'), ('line', 'Line ID'),
-                           ('speed', 'TCP speed (mm/s)'), ('duration', 'Duration budget (s)'),
+        ttk.Label(form, text='Shape').grid(row=0, column=0, sticky='w', pady=2)
+        ttk.Combobox(form, textvariable=app.variables['shape'], values=tuple(app.designer.pb.SHAPES),
+                     state='readonly', width=11).grid(row=0, column=1, sticky='ew', padx=(8, 0), pady=2)
+        self.design = tk.StringVar(value='')
+        ttk.Label(form, textvariable=self.design, style='Note.TLabel', wraplength=320,
+                  justify='left').grid(row=1, column=0, columnspan=2, sticky='w', pady=(2, 2))
+        ttk.Button(form, text='Edit dimensions / orientation…', style='Small.TButton',
+                   command=self.edit_design).grid(row=2, column=0, columnspan=2, sticky='w', pady=(0, 6))
+        for key, label in [('line', 'Line ID'), ('speed', 'Max TCP speed (mm/s)'),
+                           ('duration', 'Duration budget (s)'),
                            ('step_rate_hz', 'Pulse rate (Hz; 0 = legacy)'),
                            ('flow', 'Legacy flow (mL/min)'), ('volume', 'Legacy volume (mL)')]:
             row = form.grid_size()[1]
             ttk.Label(form, text=label).grid(row=row, column=0, sticky='w', pady=2)
-            if key == 'shape':
-                widget = ttk.Combobox(form, textvariable=app.variables[key],
-                                      values=SHAPES, state='readonly', width=11)
-            else:
-                widget = ttk.Entry(form, textvariable=app.variables[key], width=11)
+            widget = ttk.Entry(form, textvariable=app.variables[key], width=11)
             widget.grid(row=row, column=1, sticky='ew', padx=(8, 0), pady=2)
-            if key in ('flow', 'volume'):
+            if key in ('flow', 'volume', 'duration'):
                 self.budget_entries[key] = widget
-        ttk.Label(controls, text='Lead-in, helix and column options, passes, angle and file locations '
-                  'are on the main Path / Plan tabs.', style='Note.TLabel', wraplength=330,
-                  justify='left').pack(anchor='w', pady=6)
+        ttk.Label(controls, text='Shape dimensions, orientation and file locations are on the main '
+                  'Path / Plan tabs. The duration budget is sized from the plan unless that option is off.',
+                  style='Note.TLabel', wraplength=330, justify='left').pack(anchor='w', pady=6)
         self.summary = tk.StringVar(value='No path loaded')
         ttk.Label(plots, textvariable=self.summary, wraplength=700).pack(anchor='w', pady=6)
         self.lock_reason = tk.StringVar(value='Rehearsal locked: checking prerequisites')
@@ -123,6 +125,11 @@ class MockWindow:
         button.pack(fill='x', pady=4)
         self.buttons.append(button)
         return button
+
+    def edit_design(self):
+        self.app.notebook.select(2)
+        self.app.root.deiconify()
+        self.app.root.lift()
 
     def require_mock(self):
         if self.app.session() != self.session or self.session.mode != 'mock' or self.session.domain != 78:
@@ -261,8 +268,11 @@ class MockWindow:
 
     def refresh(self):
         legacy = self.app.get('step_rate_hz').strip() in ('0', '0.0')
-        for widget in self.budget_entries.values():
-            widget.configure(state='normal' if legacy else 'disabled')
+        auto = self.app.get('duration_auto') == '1'
+        for key, widget in self.budget_entries.items():
+            enabled = (not auto) if key == 'duration' else legacy
+            widget.configure(state='normal' if enabled else 'disabled')
+        self.design.set(self.app.designer.summary())
         same = self.same_session()
         if not same:
             self.message.set('SESSION CHANGED | mock controls paused; this window cannot command physical hardware')

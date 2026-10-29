@@ -231,9 +231,14 @@ def run(node):
     data=yaml.safe_load(Path(path).read_text())
     if not isinstance(data,dict) or data.get('schema')!='surface_print_plan_v2':
         raise ValueError('Create a fresh v2 plan with plan_surface_path')
+    # Start state, scene and model are re-verified below; the age bound limits drift
+    # between planning and execution. Default 20 minutes, configurable up to 1 hour.
+    max_age=float(node.parameter('max_plan_age_sec',1200.0))
+    if not math.isfinite(max_age) or not 0<max_age<=3600:
+        raise ValueError('max_plan_age_sec must be in (0, 3600]')
     age=time.time()-float(data['created_unix_sec'])
-    if not math.isfinite(age) or not 0<=age<=300:
-        raise ValueError('Plan is older than 5 minutes or has an invalid timestamp; replan')
+    if not math.isfinite(age) or not 0<=age<=max_age:
+        raise ValueError(f'Plan is older than {max_age/60:g} minutes or has an invalid timestamp; replan')
     trajectory=RobotTrajectory(); set_message_fields(trajectory,data['trajectory'])
     duration=validate_trajectory(trajectory)
     node.wrist_bounds=load_bounds(simulation=node.simulation)

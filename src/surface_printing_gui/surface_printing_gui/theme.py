@@ -152,10 +152,14 @@ def live_validate(widget, var, spec):
     """Tint an entry red while its text is not a number within its bounds."""
     low, high = spec[0], spec[1]
     whole = len(spec) > 2 and spec[2]
+    optional = len(spec) > 3 and spec[3]
 
     def check(*_):
         try:
             if str(widget.cget('state')) == 'disabled':
+                widget.configure(style='TEntry')
+                return
+            if optional and not var.get().strip():
                 widget.configure(style='TEntry')
                 return
             value = float(var.get())

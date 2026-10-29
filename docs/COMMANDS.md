@@ -268,7 +268,7 @@ ros2 run surface_printing execute_surface_print --ros-args \
 ```
 
 Flow is a trial setting requiring material validation. Saved plans expire after
-five minutes and bind to the live URDF/SRDF hash and starting joints. Scene,
+20 minutes (`max_plan_age_sec`, up to 3600 s) and bind to the live URDF/SRDF hash and starting joints. Scene,
 model, placement or start changes require a new plan. Hard demo ceilings are
 5 mL/min, 100 s and 5 mL. Budgets account for speed scaling and a 3 s reserve;
 keep the pendant speed slider fixed. No automatic prime, final retract, retreat
