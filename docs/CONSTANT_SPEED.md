@@ -4,7 +4,10 @@ The planner now has two explicit speed parameters:
 
 - max_cartesian_speed_mm_s: maximum sampled translational speed at the chosen tip.
 - average_cartesian_speed_mm_s: requested steady deposition speed. The percentage
-  of traveled distance within +/-5% is reported, not used as an admission limit.
+  of traveled distance within +/-5% (default) is reported, not used as an admission limit.
+  Set the band with `speed_tolerance_percent` (0.5–50) on `plan_surface_path`, or the
+  GUI's target-speed tolerance slider. It is saved in the plan, and the executor's
+  check and live measurement use the same band. It does not change the retimed motion.
 
 The second parameter is a local cruising-speed target, not a promise that total
 distance divided by total elapsed time equals the target. The planner reports

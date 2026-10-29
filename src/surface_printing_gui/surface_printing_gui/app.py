@@ -299,6 +299,10 @@ class PrintingApp:
     def invalidate(self, *args):
         self.gate.invalidate()
         self.update_execute_button()
+        if hasattr(self, 'budget_fix'):
+            self.budget_hint.set('')
+            self.budget_suggestion = {}
+            self.budget_fix.grid_remove()
         if hasattr(self, 'plan_state'):
             self.plan_state.set('Job changed | plan and check again before execution')
 
@@ -567,6 +571,7 @@ class PrintingApp:
                                             ('acceleration', 'Acceleration scaling', '0.01', (0.0001, 1)),
                                             ('eef_step', 'EEF step (m)', '0.001', (0.00001, 0.01))]:
             self.field(left, key, label, default, numeric=bounds)
+        self.speed_tolerance_row(left)
         self.field(left, 'trajectory', 'Saved plan YAML', '/tmp/surface_line_plan.yaml', browse='save')
         self.plan_buttons = self.buttons(left, [('1. Plan + publish RViz preview', self.plan_path),
                                                 ('2. Check saved plan (no motion)', self.check_plan)])
@@ -604,8 +609,42 @@ class PrintingApp:
         self.confirmed.trace_add('write', self.update_execute_button)
         self.extrude.trace_add('write', self.update_execute_button)
         self.job_fields = ('mode', 'domain', 'workspace', 'world_csv', 'trajectory', 'line', 'speed', 'avg_speed',
-                           'velocity', 'acceleration', 'eef_step', 'flow', 'duration', 'duration_auto', 'volume',
+                           'speed_tol', 'velocity', 'acceleration', 'eef_step', 'flow', 'duration', 'duration_auto', 'volume',
                            'step_rate_hz', 'max_pulses', 'start_tolerance')
+
+    def speed_tolerance_row(self, parent):
+        """Slider + entry for the reported target-speed band (±%)."""
+        var = self.variables.setdefault('speed_tol', tk.StringVar(value='5'))
+        row = parent.grid_size()[1]
+        ttk.Label(parent, text='Target-speed tolerance (±%)').grid(row=row, column=0, sticky='w', padx=(0, 15), pady=3)
+        holder = ttk.Frame(parent)
+        holder.grid(row=row, column=1, columnspan=2, sticky='ew', pady=3)
+        holder.columnconfigure(0, weight=1)
+        syncing = {'busy': False}
+
+        def slid(value):
+            if not syncing['busy']:
+                var.set(f'{round(float(value) * 2) / 2:g}')
+        scale = ttk.Scale(holder, from_=0.5, to=25, orient='horizontal', command=slid)
+        scale.grid(row=0, column=0, sticky='ew', padx=(0, 8))
+        entry = ttk.Entry(holder, textvariable=var, width=6)
+        entry.grid(row=0, column=1)
+        theme.live_validate(entry, var, (0.5, 50))
+
+        def follow(*_):
+            try:
+                value = float(var.get())
+            except ValueError:
+                return
+            syncing['busy'] = True
+            try:
+                scale.set(min(25, max(0.5, value)))
+            finally:
+                syncing['busy'] = False
+        var.trace_add('write', follow)
+        follow()
+        self.entries['speed_tol'] = entry
+        self.field_rows['speed_tol'] = [scale, entry]
 
     def rate_changed(self, *args):
         try:
@@ -704,8 +743,18 @@ class PrintingApp:
         self.plan_path()
 
     def plan_path(self):
+        lines = csv_lines(self.get('world_csv'))
+        if lines:
+            try:
+                wanted = int(float(self.get('line')))
+            except ValueError:
+                wanted = None
+            if wanted not in lines:
+                raise ValueError(f'Line {self.get("line")} is not in the world CSV. Available lines: ' +
+                                 ', '.join(str(k) for k in sorted(lines)[:20]))
         argv = plan(self.get('world_csv'), self.get('trajectory'), self.get('line'), self.get('speed'),
-                    self.get('velocity'), self.get('acceleration'), self.get('eef_step'), self.get('avg_speed'))
+                    self.get('velocity'), self.get('acceleration'), self.get('eef_step'), self.get('avg_speed'),
+                    self.get('speed_tol'))
         self.invalidate()
         submitted = self.job_key()
 
@@ -1053,7 +1102,7 @@ class PrintingApp:
                     + (f', {float(speed):g} mm/s' if isinstance(speed, (int, float)) else '')
                     + (f', line {info["line_id"]}' if info.get('line_id') is not None else '')
                     + (f'\nPlanned speed: peak {info["peak"]:.2f} mm/s, {100 * info["coverage"]:.0f}% of the path '
-                       f'within ±5% of target' if isinstance(info.get('peak'), (int, float)) and
+                       f'within ±{100 * (info.get("tolerance") or 0.05):g}% of target' if isinstance(info.get('peak'), (int, float)) and
                        isinstance(info.get('coverage'), (int, float)) else '')
                     + (f'\nDuration budget sent: {self.duration_budget(info)} s'
                        if self.get('duration_auto') == '1' else '')
@@ -1132,6 +1181,7 @@ class PrintingApp:
                     self.invalidate()
             if value and reason and name in ('Plan path', 'Check plan', 'Execute plan'):
                 self.plan_state.set(f'{name} failed: {reason}')
+                self.failure.set('')  # already shown on the left; avoid a duplicate
             if self.mock_window and job and job.session == self.mock_window.session:
                 self.mock_window.finished_job(name, value, reason)
             if job and job.kind == 'background':

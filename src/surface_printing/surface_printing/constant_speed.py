@@ -7,7 +7,14 @@ import math
 import numpy as np
 from .tcp_speed import TCPModel, coefficients, seconds
 
-TOLERANCE = .05
+TOLERANCE = .05  # default target-speed band (+/-5%); report only
+
+
+def validate_tolerance(tolerance):
+    tolerance=float(tolerance)
+    if not math.isfinite(tolerance) or not .005<=tolerance<=.5:
+        raise ValueError('Target-speed tolerance must be 0.5..50%')
+    return tolerance
 REFERENCE_COVERAGE = .90
 
 
@@ -53,8 +60,9 @@ def validate_targets(maximum, average):
         raise ValueError('average_cartesian_speed_mm_s cannot exceed max_cartesian_speed_mm_s')
 
 
-def verify_constant(trajectory,xml,tip,maximum,average,wrist_bounds=None,limits=None):
+def verify_constant(trajectory,xml,tip,maximum,average,wrist_bounds=None,limits=None,tolerance=TOLERANCE):
     validate_targets(maximum,average)
+    tolerance=validate_tolerance(tolerance)
     jt=trajectory.joint_trajectory
     if len(jt.points)<2: raise ValueError('Too few trajectory points')
     names=list(jt.joint_names)
@@ -63,13 +71,13 @@ def verify_constant(trajectory,xml,tip,maximum,average,wrist_bounds=None,limits=
     for a,b in zip(jt.points,jt.points[1:]):
         p,v,w,factor=segment_report(a,b,model,names,limits,wrist_bounds)
         peak=max(peak,p); length+=float(sum(w))
-        matched+=float(sum(w[(v>=average*(1-TOLERANCE)) & (v<=average*(1+TOLERANCE))]))
+        matched+=float(sum(w[(v>=average*(1-tolerance)) & (v<=average*(1+tolerance))]))
         weighted_speed+=float(sum(v*w))
         if factor>1+1e-6: raise ValueError('Constant-speed plan exceeds scaled joint limits')
     if not length>0: raise ValueError('No TCP travel')
     duration=seconds(jt.points[-1])-seconds(jt.points[0])
     report=dict(method='local_cartesian_cubic_v1',after_peak_mm_s=peak,
-                target_mm_s=average,max_mm_s=maximum,tolerance_fraction=TOLERANCE,
+                target_mm_s=average,max_mm_s=maximum,tolerance_fraction=tolerance,
                 coverage_reference_fraction=REFERENCE_COVERAGE,coverage_enforced=False,
                 coverage_fraction=matched/length,
                 path_length_mm=length,overall_average_mm_s=length/duration,
@@ -79,8 +87,9 @@ def verify_constant(trajectory,xml,tip,maximum,average,wrist_bounds=None,limits=
     return report
 
 
-def retime_constant(trajectory,xml,tip,maximum,average,limits,wrist_bounds=None):
+def retime_constant(trajectory,xml,tip,maximum,average,limits,wrist_bounds=None,tolerance=TOLERANCE):
     validate_targets(maximum,average)
+    tolerance=validate_tolerance(tolerance)
     jt=trajectory.joint_trajectory
     names=list(jt.joint_names)
     if len(set(names))!=len(names): raise ValueError('Duplicate joints')
@@ -137,7 +146,7 @@ def retime_constant(trajectory,xml,tip,maximum,average,limits,wrist_bounds=None)
                 f=max(jf,peak/(maximum*.999))
                 dense.append(f*1.002 if f>1+1e-7 else 1.)
             if max(dense)<=1:
-                report=verify_constant(trajectory,xml,tip,maximum,average,wrist_bounds,limits)
+                report=verify_constant(trajectory,xml,tip,maximum,average,wrist_bounds,limits,tolerance)
                 report['retiming_iterations']=iteration+1
                 report['stop_knots']=int(sum(stops))
                 return report

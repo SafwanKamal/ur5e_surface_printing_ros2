@@ -214,7 +214,10 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    a mock rehearsal or explicitly selected physical motion/extrusion.
    **Line ID** lists the lines found in the world CSV with their point counts.
    **Target TCP speed** (optional) sets the steady deposition speed below the
-   maximum. By default the duration budget is sized from the saved plan (plan
+   maximum. The **target-speed tolerance** slider (±0.5–25%, or type up to 50%)
+   sets the band used to report how much of the path runs at the target speed,
+   in planning, check and live measurement. It is report-only and does not
+   change the motion. By default the duration budget is sized from the saved plan (plan
    + 3 s stop reserve + 5 s); untick that option to type your own (up to
    3600 s). The start tolerance (0.001–0.03 rad, default 0.01) is passed to the
    executor. Plans expire after 20 minutes (`max_plan_age_sec`). The toolbar

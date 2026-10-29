@@ -8,7 +8,8 @@ from .constant_speed import TOLERANCE, REFERENCE_COVERAGE
 
 
 class SpeedTracker:
-    def __init__(self,model,names,maximum,target,planned_length_mm,window_sec=.25):
+    def __init__(self,model,names,maximum,target,planned_length_mm,window_sec=.25,tolerance=TOLERANCE):
+        self.tolerance=tolerance
         self.model=model; self.names=list(names)
         self.maximum=maximum; self.target=target
         self.planned_length=planned_length_mm; self.window=window_sec
@@ -39,7 +40,7 @@ class SpeedTracker:
         speed=distance/dt
         self.length+=distance;self.elapsed+=dt;self.windows+=1
         self.last_speed=speed;self.peak=max(self.peak,speed)
-        if self.target*(1-TOLERANCE)<=speed<=self.target*(1+TOLERANCE):
+        if self.target*(1-self.tolerance)<=speed<=self.target*(1+self.tolerance):
             self.matched+=distance
         # Measured speed is telemetry only; never abort on speed or coverage.
 
@@ -49,7 +50,7 @@ class SpeedTracker:
                     measured_average_mm_s=self.length/self.elapsed if self.elapsed else 0.,
                     measured_coverage=self.matched/self.length if self.length else 0.,
                     measurement_windows=self.windows,
-                    measured_max_exceeded=self.peak>self.maximum*(1+TOLERANCE),
+                    measured_max_exceeded=self.peak>self.maximum*(1+self.tolerance),
                     measured_target_met=(self.matched/self.length>=REFERENCE_COVERAGE)
                     if self.length else False)
 

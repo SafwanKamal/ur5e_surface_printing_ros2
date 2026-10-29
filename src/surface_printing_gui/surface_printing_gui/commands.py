@@ -161,7 +161,7 @@ def capture(session, shape, size, plane, direction, output, height, pitch, step,
                    frame_id='world', link_name='probe_tcp', output_path=output)
 
 
-def plan(csv, output, line, speed, velocity, acceleration, step, average=None):
+def plan(csv, output, line, speed, velocity, acceleration, step, average=None, tolerance=None):
     """Plan one line. ``speed`` is the TCP maximum; ``average`` the steady target."""
     maximum = number(speed, 'TCP speed', 0.1, 10)
     extra = {}
@@ -170,6 +170,8 @@ def plan(csv, output, line, speed, velocity, acceleration, step, average=None):
         if target > maximum:
             raise ValueError('Target TCP speed cannot exceed the maximum TCP speed')
         extra['average_cartesian_speed_mm_s'] = target
+    if tolerance not in (None, ''):
+        extra['speed_tolerance_percent'] = number(tolerance, 'Target-speed tolerance (%)', 0.5, 50)
     return ros_run('surface_printing', 'plan_surface_path',
                    csv_path=path(csv, 'World-meter CSV', True),
                    output_path=path(output, 'Saved plan'), frame_id='world',
@@ -282,6 +284,7 @@ def read_plan_info(filename, now=None):
             'points': None, 'line_id': data.get('line_id'),
             'speed': data.get('average_cartesian_speed_mm_s', data.get('cartesian_speed_mm_s')),
             'coverage': check.get('coverage_fraction'), 'peak': check.get('after_peak_mm_s'),
+            'tolerance': check.get('tolerance_fraction'),
             'length': check.get('path_length_mm')}
     try:
         info['created'] = float(data['created_unix_sec'])

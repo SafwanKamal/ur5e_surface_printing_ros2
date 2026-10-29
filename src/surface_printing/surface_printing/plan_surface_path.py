@@ -31,7 +31,7 @@ from rclpy.qos import (
 from rosidl_runtime_py.convert import message_to_ordereddict
 
 from .common import WorkNode, validate_trajectory
-from .constant_speed import retime_constant, validate_targets
+from .constant_speed import retime_constant, validate_targets, validate_tolerance
 from .cartesian_timing import (strictly_timed, split_legs, join_legs,
                                remove_identical_time_duplicates, configured_limits, stop_ended_timing, joint_peaks)
 from .demo_safety import live_model
@@ -174,6 +174,8 @@ def run(node):
     speed_mm_s = float(node.parameter("max_cartesian_speed_mm_s", legacy_max))
     average_mm_s = float(node.parameter("average_cartesian_speed_mm_s", speed_mm_s))
     validate_targets(speed_mm_s, average_mm_s)
+    # Width of the reported target-speed band; it does not change retiming.
+    tolerance = validate_tolerance(float(node.parameter('speed_tolerance_percent', 5.0)) / 100.0)
     xml, model_hash = live_model(node)
     poses = read_waypoints(
         csv_path,
@@ -299,11 +301,11 @@ def run(node):
                                scale, acceleration)
     limits = {name: (min(v, .3), a) for name, (v, a) in limits.items()}
     speed_check = retime_constant(response.solution, xml, link, speed_mm_s,
-                                  average_mm_s, limits, wrist_bounds)
+                                  average_mm_s, limits, wrist_bounds, tolerance)
     node.get_logger().info(
         f"Cartesian target {average_mm_s:.3f} mm/s; maximum {speed_mm_s:.3f} mm/s; "
         f"sampled peak {speed_check['after_peak_mm_s']:.3f} mm/s; "
-        f"distance in target band {100*speed_check['coverage_fraction']:.2f}%; "
+        f"distance within +/-{100*tolerance:g}% of target {100*speed_check['coverage_fraction']:.2f}%; "
         f"overall average {speed_check['overall_average_mm_s']:.3f} mm/s")
     duration = validate_trajectory(
         response.solution
@@ -344,6 +346,7 @@ def run(node):
         "cartesian_speed_mm_s": speed_mm_s,
         "max_cartesian_speed_mm_s": speed_mm_s,
         "average_cartesian_speed_mm_s": average_mm_s,
+        "speed_tolerance_fraction": tolerance,
         "velocity_scale": scale,
         "acceleration_scale": acceleration,
         "source_csv": str(Path(csv_path).resolve()),
