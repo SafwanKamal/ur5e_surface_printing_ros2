@@ -11,6 +11,7 @@
   -->
 
   <!-- Arguments passed by ur_robot_driver/launch/ur_rsp.launch.py -->
+  <xacro:arg name="ur_type" default="ur5e"/>
   <xacro:arg name="name" default="ur5e"/>
   <xacro:arg name="robot_ip" default="192.168.1.102"/>
 
@@ -111,7 +112,7 @@
   </xacro:ur_robot>
 
   <!-- Real physical hardware interface -->
-  <xacro:ur_ros2_control
+  <xacro:ur_ros2_control ur_type="$(arg ur_type)"
     name="ur5e_with_probe_mock"
     tf_prefix="$(arg tf_prefix)"
     kinematics_parameters_file="$(arg kinematics_params)"
