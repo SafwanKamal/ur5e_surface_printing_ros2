@@ -199,3 +199,34 @@ class ProcessControl(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CliOutcomes(unittest.TestCase):
+    """ros2 CLI exits 0 on rejected/aborted goals and refused STOPs (captured output)."""
+    ABORTED = ['Waiting for an action server to become available...', 'Goal accepted with ID: 8fe5',
+               'Result:', '    success: false', 'message: DONE count differs from command', '',
+               'Goal finished with status: ABORTED']
+
+    def test_pump_outcomes(self):
+        from surface_printing_gui.commands import action_outcome
+        self.assertIn('REJECTED', action_outcome('Pump dispense', ['Sending goal:', 'Goal was rejected.']))
+        self.assertEqual(action_outcome('Pump dispense', self.ABORTED),
+                         'pump goal ABORTED – DONE count differs from command')
+        ok = self.ABORTED[:-1] + ['Goal finished with status: SUCCEEDED']
+        self.assertEqual(action_outcome('Pump dispense', ok), '')
+        self.assertIn('not available', action_outcome(
+            'Pump dispense', ['Action server is not available after waiting 5 seconds.']))
+
+    def test_refused_stop_is_flagged(self):
+        from surface_printing_gui.commands import action_outcome
+        refused = ['response:', "std_srvs.srv.Trigger_Response(success=False, message='STOP unconfirmed')"]
+        self.assertTrue(action_outcome('STOP request 2', refused).startswith('STOP NOT CONFIRMED'))
+        self.assertEqual(action_outcome('STOP request 2', [refused[0], refused[1].replace('False', 'True')]), '')
+
+    def test_registered_csv_without_point_index_previews(self):
+        from surface_printing_gui.mock_results import read_path
+        with tempfile.TemporaryDirectory() as folder:
+            csv = Path(folder) / 'world.csv'
+            csv.write_text('line_id,x,y,z,qx,qy,qz,qw\n0,.5,0,.1,0,0,0,1\n0,.501,0,.1,0,0,0,1\n'
+                           '1,.6,0,.1,0,0,0,1\n0,.502,0,.1,0,0,0,1\n')
+            self.assertEqual([p[0] for p in read_path(csv, 0)], [.5, .501, .502])

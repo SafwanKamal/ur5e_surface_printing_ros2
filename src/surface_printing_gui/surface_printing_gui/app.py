@@ -14,7 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 import traceback
 
 from .commands import (Session, PlanGate, PLAN_MAX_AGE_SEC, MAX_DURATION_SEC,
-                       auto_duration, budget_problems, bounded, convert, csv_lines, dispense, execution,
+                       action_outcome, auto_duration, budget_problems, bounded, convert, csv_lines, dispense, execution,
                        failure_reason, integer, number, path, plan, read_plan_info,
                        ros_run, stop_commands)
 from .processes import ProcessManager
@@ -1160,7 +1160,13 @@ class PrintingApp:
         if self.task == name:
             self.task = None
         reason = failure_reason(job.tail) if (job and value) else ''
-        if value == 0:
+        outcome = action_outcome(name, job.tail) if (job and value == 0) else ''
+        if value == 0 and outcome:
+            # ros2 CLI exits 0 even when a goal is rejected/aborted or STOP is refused.
+            self.log(name, outcome, tag='error')
+            self.last_failure = f'{name}: {outcome}'
+            self.failure.set(self.last_failure)
+        elif value == 0:
             self.log(name, 'Exited with code 0', tag='ok')
         elif job and job.interrupted is not None:
             self.log(name, f'Stopped after interrupt (exit code {value})', tag='warn')

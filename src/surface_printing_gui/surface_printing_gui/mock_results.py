@@ -11,13 +11,16 @@ from .mock_monitor import PREFIX
 def read_path(filename, line_id):
     points = []
     with Path(filename).expanduser().open(newline='') as handle:
-        for row in csv.DictReader(handle):
-            if int(row['line_id']) != int(line_id):
+        # Registered CSVs (convert_surface_csv) carry no point_index; the planner
+        # then uses file order, so the preview does the same.
+        for order, row in enumerate(csv.DictReader(handle)):
+            if int(float(row.get('line_id') or 0)) != int(line_id):
                 continue
             point = tuple(float(row[k]) for k in ('x', 'y', 'z'))
             if not all(math.isfinite(v) for v in point):
                 raise ValueError('Path coordinates must be finite')
-            points.append((int(row['point_index']), point))
+            index = row.get('point_index')
+            points.append((int(index) if index not in (None, '') else order, point))
     points.sort(key=lambda item: item[0])
     if len(points) < 2:
         raise ValueError('Selected CSV line needs at least two points')

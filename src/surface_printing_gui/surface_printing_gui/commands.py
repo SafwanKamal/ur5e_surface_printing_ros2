@@ -327,6 +327,30 @@ def failure_reason(lines):
 
 
 
+def action_outcome(name, lines):
+    """Problem text for ros2 CLI calls that exit 0 on rejection, or ''.
+
+    ``ros2 action send_goal`` returns 0 for rejected/aborted/canceled goals and
+    ``ros2 service call`` returns 0 when a Trigger answers success=False.
+    """
+    text = '\n'.join(ANSI.sub('', line) for line in lines)
+    if name == 'Pump dispense':
+        if 'Goal was rejected' in text:
+            return 'pump goal was REJECTED (busy, faulted, or outside the 100 s / volume limits)'
+        if 'Action server is not available' in text:
+            return 'pump action server is not available (is the syringe controller running?)'
+        status = re.findall(r'Goal finished with status: (\w+)', text)
+        if status and status[-1] != 'SUCCEEDED':
+            message = re.findall(r"message: ['\"]?(.*?)['\"]?$", text, re.M)
+            return f'pump goal {status[-1]}' + (f' – {message[-1]}' if message else '')
+        if not status:
+            return 'pump goal result unknown; check the syringe status'
+    elif name.startswith('STOP request') and re.search(r'success=False', text):
+        message = re.findall(r"message='([^']*)'", text)
+        return 'STOP NOT CONFIRMED' + (f' – {message[-1]}' if message else '') + '; use the physical stops'
+    return ''
+
+
 def bounded(argv, seconds):
     """Run a diagnostic with a hard time limit so it cannot hold the console."""
     return ['timeout', '--signal=INT', '--kill-after=2s', f'{seconds:g}s', *argv]
