@@ -204,7 +204,10 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    (top, side and 3D) and statistics (points, length, extent, estimated time)
    update as you type. **Generate path at current nozzle pose** runs
    `make_custom_path`, which uses the same geometry code as the preview. See
-   [PATH_DESIGNER](PATH_DESIGNER.md).
+   [PATH_DESIGNER](PATH_DESIGNER.md). **Needle orientation** keeps the captured
+   nozzle orientation (default) or sets the needle relative to the printed
+   surface: tilt from perpendicular, toward travel (push/drag), to the side or a
+   fixed direction, with a turn-rate limit. The preview draws the needle.
    Conversion applies that transform once to positions and quaternions. The
    default pose values are syntax examples, not an estimated registration.
 4. **Plan & Print:** choose one line, TCP speed and joint scaling. Plan to the

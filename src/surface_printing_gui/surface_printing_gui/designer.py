@@ -44,6 +44,7 @@ class PathDesigner:
         self.syncing = False
         self.current = None
         self.offsets = []
+        self.axes = []
         self.info = {}
         self.error = ''
         v = app.variables
@@ -68,7 +69,7 @@ class PathDesigner:
         self.params.grid(row=controls.grid_size()[1], column=0, columnspan=3, sticky='ew')
         self.params.columnconfigure(1, weight=1)
         # Orientation.
-        ttk.Label(controls, text='Orientation (about the nozzle tip; nozzle direction stays as captured)',
+        ttk.Label(controls, text='Shape orientation (rotates the path about the nozzle tip)',
                   style='Subheading.TLabel', wraplength=480).grid(
             row=controls.grid_size()[1], column=0, columnspan=3, sticky='w', pady=(10, 2))
         orient = ttk.Frame(controls)
@@ -100,6 +101,50 @@ class PathDesigner:
         for label, delta in (('Yaw −90°', -90), ('Yaw +90°', 90), ('Yaw 180°', 180)):
             ttk.Button(turns, text=label, style='Small.TButton',
                        command=lambda delta=delta: self.turn(delta)).pack(side='left', padx=(0, 4))
+        # Needle orientation relative to the printed surface.
+        ttk.Label(controls, text='Needle orientation (relative to the printed surface)',
+                  style='Subheading.TLabel', wraplength=480).grid(
+            row=controls.grid_size()[1], column=0, columnspan=3, sticky='w', pady=(12, 2))
+        for key, default in (('pd_needle_mode', 'captured'), ('pd_needle_tilt_deg', '0'),
+                             ('pd_needle_reference', 'travel'), ('pd_needle_azimuth_deg', '0'),
+                             ('pd_needle_turn_rate', '10'), ('pd_needle_smoothing_mm', '1')):
+            v.setdefault(key, tk.StringVar(value=default))
+        needle = ttk.Frame(controls)
+        needle.grid(row=controls.grid_size()[1], column=0, columnspan=3, sticky='ew')
+        needle.columnconfigure(1, weight=1)
+        self.needle_rows = {}
+
+        def row(key, label, widget):
+            r = needle.grid_size()[1]
+            text = ttk.Label(needle, text=label)
+            text.grid(row=r, column=0, sticky='w', padx=(0, 15), pady=2)
+            widget.grid(row=r, column=1, columnspan=3, sticky='ew', pady=2)
+            self.needle_rows[key] = (text, widget)
+            return widget
+        row('pd_needle_mode', 'Needle', ttk.Combobox(needle, textvariable=v['pd_needle_mode'],
+                                                     values=('captured', 'surface'), state='readonly', width=10))
+        tilt = ttk.Frame(needle)
+        tilt.columnconfigure(0, weight=1)
+        self.tilt_scale = ttk.Scale(tilt, from_=-45, to=45, orient='horizontal',
+                                    command=lambda value: None if self.syncing else
+                                    v['pd_needle_tilt_deg'].set(f'{float(value):.0f}'))
+        self.tilt_scale.grid(row=0, column=0, sticky='ew', padx=(0, 8))
+        tilt_entry = ttk.Entry(tilt, textvariable=v['pd_needle_tilt_deg'], width=7)
+        tilt_entry.grid(row=0, column=1)
+        theme.live_validate(tilt_entry, v['pd_needle_tilt_deg'], (-45, 45))
+        row('pd_needle_tilt_deg', 'Tilt from perpendicular (°)', tilt)
+        row('pd_needle_reference', 'Tilt toward', ttk.Combobox(
+            needle, textvariable=v['pd_needle_reference'], values=('travel', 'side', 'fixed'),
+            state='readonly', width=10))
+        for key, label, bounds in (('pd_needle_azimuth_deg', 'Fixed direction in surface (°)', (-360, 360)),
+                                   ('pd_needle_turn_rate', 'Max turn rate (°/mm)', (1, 90)),
+                                   ('pd_needle_smoothing_mm', 'Travel smoothing (mm)', (0, 50))):
+            entry = ttk.Entry(needle, textvariable=v[key], width=10)
+            theme.live_validate(entry, v[key], bounds)
+            row(key, label, entry)
+        self.needle_hint = tk.StringVar(value='')
+        ttk.Label(controls, textvariable=self.needle_hint, style='Note.TLabel', wraplength=480,
+                  justify='left').grid(row=controls.grid_size()[1], column=0, columnspan=3, sticky='w')
         # Preview: summary first so it stays visible, then the drawing.
         self.stats = tk.StringVar(value='')
         ttk.Label(preview, textvariable=self.stats, wraplength=520, justify='left',
@@ -111,8 +156,11 @@ class PathDesigner:
         self.canvas.grid(row=preview.grid_size()[1], column=0, columnspan=3, sticky='nsew', pady=(6, 6))
         preview.columnconfigure(1, weight=1)
         self.canvas.bind('<Configure>', lambda event: self.draw())
-        for key in ('shape', 'pd_plane', 'pd_direction', 'pd_waypoints') + tuple(k for k, *_ in ORIENTATION):
+        for key in ('shape', 'pd_plane', 'pd_direction', 'pd_waypoints') + tuple(k for k, *_ in ORIENTATION) + (
+                'pd_needle_mode', 'pd_needle_tilt_deg', 'pd_needle_reference', 'pd_needle_azimuth_deg',
+                'pd_needle_turn_rate', 'pd_needle_smoothing_mm'):
             v[key].trace_add('write', self.changed)
+        v['pd_needle_tilt_deg'].trace_add('write', lambda *a: self.sync_tilt())
         for key, *_ in ORIENTATION:
             v[key].trace_add('write', lambda *a, key=key: self.sync_scale(key))
         self.waypoint_row = None
@@ -208,19 +256,58 @@ class PathDesigner:
         self.app.variables['pd_yaw'].set(f'{yaw:g}')
 
     # ------------------------------------------------------------ spec/build
+    def sync_tilt(self):
+        try:
+            value = float(self.app.get('pd_needle_tilt_deg'))
+        except ValueError:
+            return
+        self.syncing = True
+        try:
+            self.tilt_scale.set(value)
+        finally:
+            self.syncing = False
+
+    def show_needle_rows(self):
+        mode = self.app.get('pd_needle_mode')
+        reference = self.app.get('pd_needle_reference')
+        for key, widgets in self.needle_rows.items():
+            visible = key == 'pd_needle_mode' or (mode == 'surface' and (
+                key != 'pd_needle_azimuth_deg' or reference == 'fixed'))
+            for widget in widgets:
+                widget.grid() if visible else widget.grid_remove()
+        self.needle_hint.set(
+            'The needle keeps the orientation it has when you click Generate.' if mode != 'surface' else
+            'Tilt 0 = perpendicular to the surface. travel: + leans the tip ahead (push), − behind (drag); '
+            'side: + to the left of travel; fixed: toward the set direction (0° = design u axis). The path '
+            'starts at the captured orientation and turns no faster than the turn rate, so the first mm print '
+            'while the needle settles. Roll about the needle is kept.')
+
     def spec(self):
         shape = self.app.get('shape')
         spec = {'shape': shape, 'plane': self.app.get('pd_plane'), 'direction': self.app.get('pd_direction'),
                 'yaw': self.app.get('pd_yaw'), 'pitch_deg': self.app.get('pd_pitch_deg'),
-                'roll': self.app.get('pd_roll'), 'waypoints': self.app.get('pd_waypoints')}
+                'roll': self.app.get('pd_roll'), 'waypoints': self.app.get('pd_waypoints'),
+                'needle_mode': self.app.get('pd_needle_mode'),
+                'needle_tilt_deg': self.app.get('pd_needle_tilt_deg'),
+                'needle_reference': self.app.get('pd_needle_reference'),
+                'needle_azimuth_deg': self.app.get('pd_needle_azimuth_deg'),
+                'needle_turn_rate': self.app.get('pd_needle_turn_rate'),
+                'needle_smoothing_mm': self.app.get('pd_needle_smoothing_mm')}
         for name, *_ in self.fields(shape):
             spec[name] = self.app.get('pd_' + name)
         return spec
 
     def refresh(self):
         self.pending = None
+        self.show_needle_rows()
+        self.axes = []
         try:
-            self.offsets, _, self.info = self.pb.build(self.spec())
+            spec = self.spec()
+            self.offsets, _, self.info = self.pb.build(spec)
+            # Preview assumes the nozzle starts pointing straight down.
+            _, needle = self.pb.needle_orientations(spec, self.offsets, self.pb.DOWN)
+            self.axes = needle.pop('needle_axes', [])
+            self.info.update(needle)
             self.error = ''
         except (ValueError, ZeroDivisionError, OverflowError) as exc:
             self.offsets, self.info, self.error = [], {}, str(exc)
@@ -246,11 +333,21 @@ class PathDesigner:
             extra = f' · {info["turns"]:.1f} turns'
         elif 'rows' in info:
             extra = f' · {info["rows"]} rows'
+        needle = ''
+        if info.get('needle_mode') == 'surface':
+            settle = info.get('needle_settle_mm')
+            needle = (f'\nNeedle {float(self.app.get("pd_needle_tilt_deg")):g}° from perpendicular '
+                      f'({self.app.get("pd_needle_reference")}); turns up to {info["needle_max_turn_deg"]:.0f}° '
+                      + (f'and reaches the set angle after {settle:.1f} mm' if settle is not None
+                         else 'and never fully reaches the set angle (raise the turn rate)'))
         self.stats.set(f'{info["points"]} points · {info["length_mm"]:.1f} mm path{timing}{extra}\n'
-                       f'Extent X {ext[0]:.1f} × Y {ext[1]:.1f} × Z {ext[2]:.1f} mm from the tip')
+                       f'Extent X {ext[0]:.1f} × Y {ext[1]:.1f} × Z {ext[2]:.1f} mm from the tip{needle}')
         notes = []
-        if info.get('needs_downward'):
+        if info.get('needs_downward') and info.get('needle_mode') != 'surface':
             notes.append('Path leaves the print plane: capture needs the nozzle within 15° of downward.')
+        if info.get('needle_mode') == 'surface':
+            notes.append('Needle preview assumes the nozzle starts pointing straight down; the real path starts '
+                         'from the orientation captured at Generate.')
         if info['min_mm'][2] < -0.05:
             notes.append(f'Path goes {-info["min_mm"][2]:.1f} mm BELOW the tip; check table/part clearance.')
         self.problem.set(' '.join(notes))
@@ -324,6 +421,14 @@ class PathDesigner:
             coords = [v for q in flat for v in screen(q)]
             if len(coords) >= 4:
                 c.create_line(*coords, fill='#fb923c', width=2)
+            if self.axes and self.info.get('needle_mode') == 'surface':
+                # Needle bodies (tip on the path, body opposite the tool +Z axis).
+                length = span * 0.12
+                every = max(1, len(pts) // 14)
+                for i in range(0, len(pts), every):
+                    tip, axis = pts[i], self.axes[i]
+                    body = tuple(t - a * length for t, a in zip(tip, axis))
+                    c.create_line(*screen(project(tip)), *screen(project(body)), fill='#a5b4fc', width=1)
             sx, sy = screen(flat[0])
             ex, ey = screen(flat[-1])
             c.create_oval(ex - 4, ey - 4, ex + 4, ey + 4, fill='#f87171', outline='')

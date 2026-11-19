@@ -14,7 +14,7 @@ from moveit_msgs.srv import GetPositionFK
 
 from .common import WorkNode
 from .demo_safety import live_model, validate_tube_tool
-from .path_builder import build, world_points
+from .path_builder import build, needle_parameters, world_poses
 from .tube_geometry import normalized_orientation
 
 
@@ -29,7 +29,8 @@ def run(node):
         raise ValueError('max_nozzle_tilt_deg must be in (0, 45]')
     spec = json.loads(Path(spec_path).read_text())
     # Validate the design completely before touching live state.
-    _, _, preview = build(spec)
+    offsets, _, preview = build(spec)
+    needle_parameters(spec)  # validate needle settings before touching live state
     xml, _ = live_model(node)
     validate_tube_tool(xml, simulation=simulation)
     client = node.create_client(GetPositionFK, '/compute_fk')
@@ -59,25 +60,33 @@ def run(node):
     q = normalized_orientation(tuple(getattr(pose.orientation, a) for a in 'xyzw'))
     zz = 1 - 2 * (q[0]**2 + q[1]**2)
     tilt = math.degrees(math.acos(max(-1., min(1., -zz))))
-    if preview['needs_downward'] and tilt > max_tilt:
+    # With a fixed (captured) needle, paths that leave the print plane need it pointing
+    # down. In surface mode the needle is set relative to the surface instead and the
+    # builder limits how far it may turn from the captured direction.
+    surface_mode = spec.get('needle_mode', 'captured') == 'surface'
+    if preview['needs_downward'] and not surface_mode and tilt > max_tilt:
         raise RuntimeError(f'Nozzle is {tilt:.1f} degrees from downward; this path leaves the '
                            f'print plane and needs it within {max_tilt:g} degrees. Reorient and recapture.')
-    points, phases, info = world_points(spec, start)
+    points, quats, phases, info = world_poses(spec, start, q)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open('w', newline='') as handle:
         writer = csv.writer(handle)
         header = ['line_id', 'point_index', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw']
         writer.writerow(header + (['phase', 'column_index'] if phases else []))
-        for i, point in enumerate(points):
-            writer.writerow([0, i, *point, *q] + (list(phases[i]) if phases else []))
+        for i, (point, orientation) in enumerate(zip(points, quats)):
+            writer.writerow([0, i, *point, *orientation] + (list(phases[i]) if phases else []))
     Path(str(output) + '.spec.json').write_text(json.dumps(
         {'spec': spec, 'start_m': start, 'quaternion': q, 'nozzle_tilt_deg': tilt,
+         'needle': {k: v for k, v in info.items() if k.startswith('needle_')},
          'points': info['points'], 'length_mm': info['length_mm']}, indent=2))
     node.get_logger().info(
         f'PATH ONLY: {output}; shape={spec.get("shape")}; {info["points"]} points; '
         f'length={info["length_mm"]:.2f} mm; extent mm={[round(v, 2) for v in info["extent_mm"]]}; '
         f'plane={spec.get("plane", "xy")} yaw={spec.get("yaw", 0)} pitch={spec.get("pitch_deg", 0)} '
-        f'roll={spec.get("roll", 0)} deg; start={start}; fixed quaternion={q}; nozzle tilt={tilt:.1f} deg. '
+        f'roll={spec.get("roll", 0)} deg; start={start}; captured quaternion={q}; nozzle tilt={tilt:.1f} deg; '
+        + (f'needle {spec.get("needle_tilt_deg", 0)} deg from perpendicular ({spec.get("needle_reference", "travel")}), '
+           f'reached after {info.get("needle_settle_mm") or 0:.1f} mm, max turn {info.get("needle_max_turn_deg", 0):.1f} deg. '
+           if info.get('needle_mode') == 'surface' else 'needle orientation fixed as captured. ') +
         'No robot/pump motion commanded.')
 
 

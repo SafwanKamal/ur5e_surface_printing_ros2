@@ -18,15 +18,43 @@ CSV that is written.
   the design 180° in its plane.
 - **Yaw / pitch / roll** then rotate the whole design about the tip around
   world Z, Y and X (applied in that order: `R = Rz(yaw)·Ry(pitch)·Rx(roll)`).
-- The nozzle orientation is never changed. Every waypoint keeps the captured
-  quaternion, which the planner and executor already require at the start. A
-  path that leaves the print plane (tube, helix, column tube, or any tilted
-  design) is only generated when the nozzle is within 15° of downward
-  (`max_nozzle_tilt_deg`).
+- By default (**Needle: captured**) every waypoint keeps the captured nozzle
+  quaternion. A path that leaves the print plane (tube, helix, column tube, or any
+  tilted design) is then only generated when the nozzle is within 15° of downward
+  (`max_nozzle_tilt_deg`). **Needle: surface** sets the needle relative to the
+  printed surface instead; see below.
 - Limits: up to 100 000 intervals and a 250 mm span in any direction. Point
   spacing is 0.01–2 mm. Sizes are otherwise free, so circles larger than the
   old 100 mm limit are allowed. Robot reach and collisions are still checked
   by planning.
+
+## Needle orientation relative to the printed surface
+
+The printed surface is the design's local u-v plane (for tube, helix and column
+shapes: the plate they stand on), after base plane and yaw/pitch/roll. Its normal
+is taken on the side the nozzle already points from.
+
+| Setting | Meaning |
+|---|---|
+| `needle_mode` | `captured` (default, unchanged behaviour) or `surface` |
+| `needle_tilt_deg` | angle from perpendicular, −45..45 |
+| `needle_reference` | `travel`: + leans the tip ahead of the motion (push), − behind (drag); `side`: + to the left of travel; `fixed`: toward `needle_azimuth_deg` in the surface (0 = design u axis) |
+| `needle_turn_rate` | maximum needle rotation per mm of travel (°/mm, default 10) |
+| `needle_smoothing_mm` | window for the travel direction (default 1 mm) |
+
+The first waypoint keeps the captured orientation, because the planner requires
+the robot to start at its first pose. The needle then turns toward the requested
+angle no faster than the turn rate, so the first few millimetres are printed while
+it settles (the preview reports the distance). The same limit smooths corners and
+back-and-forth passes. Roll about the needle stays as close to the captured roll
+as possible. A design that would turn the needle more than 60° from its captured
+direction is refused. Wrist limits, collisions and joint speeds are still checked
+by planning.
+
+Tested on the mock stack: a 20° push line, a return to perpendicular, a −15° drag
+circle and a square on a surface pitched 25° all planned, checked and rehearsed,
+and the live nozzle angle at the end matched the request (20.00°, 0.00°, 15.00°,
+25.00° from vertical).
 
 ## Shapes
 

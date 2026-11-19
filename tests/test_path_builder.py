@@ -97,3 +97,68 @@ class Designs(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NeedleOrientation(unittest.TestCase):
+    def axis(self, q):
+        return pb.tool_z(q)
+
+    def test_captured_mode_is_unchanged(self):
+        s = spec('circle', diameter=5)
+        pts, _, _ = pb.build(s)
+        quats, info = pb.needle_orientations(s, pts, (0.1, 0.2, 0.3, 0.9))
+        self.assertEqual(info['needle_mode'], 'captured')
+        self.assertTrue(all(q == quats[0] for q in quats))
+        self.assertAlmostEqual(sum(c * c for c in quats[0]), 1.0)
+
+    def test_push_drag_side_and_fixed_tilt_on_flat_surface(self):
+        cases = {('travel', 20): (math.sin(math.radians(20)), 0), ('travel', -15): (-math.sin(math.radians(15)), 0),
+                 ('side', 10): (0, math.sin(math.radians(10)))}
+        for (reference, tilt), (ex, ey) in cases.items():
+            s = spec('line', length=20, needle_mode='surface', needle_tilt_deg=tilt, needle_reference=reference)
+            pts, _, _ = pb.build(s)
+            quats, info = pb.needle_orientations(s, pts, pb.DOWN)
+            self.assertEqual(quats[0], pb.DOWN)          # planner start check: captured pose
+            z = self.axis(quats[-1])
+            self.assertAlmostEqual(z[0], ex, places=6)
+            self.assertAlmostEqual(z[1], ey, places=6)
+            self.assertAlmostEqual(z[2], -math.cos(math.radians(abs(tilt))), places=6)
+            self.assertAlmostEqual(info['needle_settle_mm'], abs(tilt) / 10.0, delta=0.3)
+        s = spec('line', length=20, needle_mode='surface', needle_tilt_deg=30, needle_reference='fixed',
+                 needle_azimuth_deg=90)
+        pts, _, _ = pb.build(s)
+        z = self.axis(pb.needle_orientations(s, pts, pb.DOWN)[0][-1])
+        self.assertAlmostEqual(z[1], 0.5, places=6)
+
+    def test_turn_rate_limits_every_step_and_keeps_unit_quaternions(self):
+        s = spec('square', width=6, needle_mode='surface', needle_tilt_deg=25, needle_reference='travel',
+                 needle_turn_rate=8)
+        pts, _, _ = pb.build(s)
+        quats, info = pb.needle_orientations(s, pts, pb.DOWN)
+        steps = [math.dist(a, b) for a, b in zip(pts, pts[1:])]
+        self.assertTrue(all(abs(sum(c * c for c in q) - 1) < 1e-9 for q in quats))
+        self.assertLessEqual(info['needle_max_step_deg'], 8 * max(steps) + 1e-6)
+
+    def test_tilted_surface_and_limits(self):
+        # Surface pitched 30 deg, nozzle captured straight down: tilt 0 means perpendicular to the surface.
+        s = spec('circle', diameter=6, pitch_deg=30, needle_mode='surface', needle_tilt_deg=0, needle_turn_rate=30)
+        pts, _, _ = pb.build(s)
+        quats, info = pb.needle_orientations(s, pts, pb.DOWN)
+        self.assertAlmostEqual(info['needle_start_error_deg'], 30, places=6)
+        self.assertAlmostEqual(math.degrees(math.acos(-self.axis(quats[-1])[2])), 30, places=4)
+        s = spec('circle', diameter=6, plane='xz', needle_mode='surface', needle_tilt_deg=0)
+        pts, _, _ = pb.build(s)
+        with self.assertRaises(ValueError):          # 90 deg away from the captured nozzle
+            pb.needle_orientations(s, pts, pb.DOWN)
+        for bad in (dict(needle_mode='x'), dict(needle_reference='x'), dict(needle_tilt_deg=50),
+                    dict(needle_turn_rate=0)):
+            with self.assertRaises(ValueError):
+                pb.needle_parameters(spec('line', **bad))
+
+    def test_world_poses_start_at_tip_with_captured_orientation(self):
+        s = spec('line', length=5, needle_mode='surface', needle_tilt_deg=10)
+        points, quats, _, info = pb.world_poses(s, (0.5, 0.0, 0.2), pb.DOWN)
+        self.assertEqual(points[0], (0.5, 0.0, 0.2))
+        self.assertEqual(quats[0], pb.DOWN)
+        self.assertEqual(len(points), len(quats))
+        self.assertNotIn('needle_axes', info)
