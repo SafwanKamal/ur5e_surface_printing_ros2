@@ -1,5 +1,6 @@
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
+from launch.actions import GroupAction
 from launch.actions import IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -116,7 +117,9 @@ def generate_launch_description():
             reverse_ip_argument,
             launch_rviz_argument,
             kinematics_argument,
-            physical_driver,
+            # Scope the driver include: its launch_rviz:=false must not leak into
+            # this file's launch_rviz, which decides whether the MoveIt RViz starts.
+            GroupAction([physical_driver], scoped=True),
             move_group,
             moveit_rviz,
         ]
