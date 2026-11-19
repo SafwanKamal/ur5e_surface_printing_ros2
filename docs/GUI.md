@@ -240,6 +240,32 @@ Changing files externally also changes their fingerprints and relocks execution.
 The underlying executor independently checks plan age, model, current start,
 scene, speed, mode/controller, feedback and time/volume bounds.
 
+### Tool tab: change the needle/TCP and confirm it
+
+The **7 Tool** tab edits `src/ur5e_toolheads/config/printing_tool.yaml` with the
+same geometry as `ros2 run ur5e_toolheads set_needle_tcp`. The header badge shows
+the tool state (CONFIRMED, NOT CONFIRMED, or CHANGED · RESTART STACK).
+
+1. Choose a preset (the primary one is **Short needle, 108 mm flange-to-tip**;
+   **Long needle, 200 mm extension** is the previous default) or set a value by
+   flange-to-tip distance or needle extension. The preview shows the new
+   flange-to-tip distance and how far the tip moves. **Save as preset** stores
+   your own values in `~/.config/surface_printing_gui/tool_presets.yaml`.
+2. **Apply new needle** writes the file with `calibrated: false` and keeps a
+   backup in `~/.local/share/surface_printing_gui/tool_backups/`. **Undo last
+   change** restores it. Plans and checks made with the old tool are invalidated.
+3. **Restart robot stack** reloads the model. With a `--symlink-install` build
+   no rebuild is needed; otherwise the tab offers to rebuild `ur5e_toolheads`.
+4. **Check live TCP** reads `tool0 -> probe_tcp` from TF and compares it with the
+   file (0.5 mm tolerance). A stack still running the old needle fails this check.
+5. Measure the real tip, tick the box and click **Confirm tool calibrated**
+   (sets `calibrated: true`; no restart needed for this flag).
+
+Until confirmed, physical capture, preflight and execution are locked in the
+GUI, and the executor/preflight refuse the tool as before. Mock mode is
+unaffected. Commit `printing_tool.yaml` only if the new needle should become the
+repository default.
+
 ## Process and stop handling
 
 Robot, syringe and perception launches stay listed as owned background processes.
@@ -285,7 +311,8 @@ hardware clients from other terminals.
 | 3D mesh/robot/trajectory visualization | External RViz; no embedded viewer |
 | C++ multi-line saddle orchestration | CLI remains available; next integration |
 | Poisson reconstruction and advanced component/normal tuning | CLI remains available |
-| Tool calibration editing and firmware upload/watchdog testing | Existing guides/tools remain available |
+| Needle/TCP change, live TF check and calibration confirmation (Tool tab) | Included |
+| Firmware upload/watchdog testing | Existing guides/tools remain available |
 | Saved job profiles, execution reports, registration automation | Future work |
 
 This release integrates the conservative Python operator route first. It does
@@ -299,7 +326,10 @@ literal argv/path handling, plan invalidation, inherited ROS-domain selection,
 actual async subprocess output and SIGINT cancellation without ROS.
 `tests/test_gui_reliability.py` covers every capture generator's argv and
 parameter types, the executor-mirroring budget check, plan-age parsing, failure
-reason extraction, time-bounded diagnostics and SIGTERM/SIGKILL escalation. The optional `tests/test_gui_desktop.py` smoke test uses a desktop/virtual
+reason extraction, time-bounded diagnostics and SIGTERM/SIGKILL escalation.
+`tests/test_tool_config.py` and `tests/test_gui_tool_desktop.py` cover the Tool
+tab: identical geometry to `set_needle_tcp`, safe writes and backups, and the
+change → live-check → confirm flow. The optional `tests/test_gui_desktop.py` smoke test uses a desktop/virtual
 display and fake commands, including simulated execution and STOP clients. It
 skips when DISPLAY is absent; on a normal Linux test host run
 `xvfb-run -a python3 -m unittest discover -s tests -p test_gui_desktop.py -v`. Neither substitutes

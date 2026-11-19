@@ -20,7 +20,7 @@ from .commands import (Session, PlanGate, PLAN_MAX_AGE_SEC, MAX_DURATION_SEC,
 from .processes import ProcessManager
 from . import theme
 
-PAGES = ('1  Session', '2  Geometry', '3  Path', '4  Plan & Print', '5  Syringe', '6  Diagnostics')
+PAGES = ('1  Session', '2  Geometry', '3  Path', '4  Plan & Print', '5  Syringe', '6  Diagnostics', '7  Tool')
 # Keep the plan expiry margin so the executor's own 300 s age test cannot race us.
 EXPIRY_MARGIN_SEC = 15
 LOG_LIMIT = 3000
@@ -69,6 +69,8 @@ class PrintingApp:
         self.print_page()
         self.pump_page()
         self.diagnostics_page()
+        from .tool_tab import ToolTab
+        self.tool = ToolTab(self, self.pages['7  Tool'])
         panes.add(self.build_log_panel(panes), weight=1)
         self.root.after(100, lambda: self._initial_sash(panes))
         self.plan_state = tk.StringVar(value='No checked plan | execute is locked')
@@ -107,6 +109,9 @@ class PrintingApp:
         self.domain_badge.pack(side='left', padx=6)
         self.ros_badge = tk.Label(header, text='', font=theme.font(9, 'bold'), padx=8, pady=3)
         self.ros_badge.pack(side='left', padx=6)
+        self.tool_badge = tk.Label(header, text='', font=theme.font(9, 'bold'), padx=8, pady=3, cursor='hand2')
+        self.tool_badge.pack(side='left', padx=6)
+        self.tool_badge.bind('<Button-1>', lambda event: self.notebook.select(len(PAGES) - 1))
         self.status = tk.StringVar(value='MOCK MODE | No workflow running')
         tk.Label(header, textvariable=self.status, bg=p['header'], fg=p['header_text'],
                  font=theme.font(10)).pack(side='right')
@@ -314,7 +319,7 @@ class PrintingApp:
         if hasattr(self, 'execute_button'):
             allowed = (self.gate.checked is not None and self.confirmed.get() and self.task is None
                        and not (self.get('mode') == 'mock' and self.extrude.get())
-                       and not self.plan_expired())
+                       and not self.plan_expired() and not self.tool_blocks_physical())
             self.execute_button.configure(state='normal' if allowed else 'disabled')
         if hasattr(self, 'step_labels'):
             self.update_steps()
@@ -336,7 +341,7 @@ class PrintingApp:
         frame.grid(row=launch.grid_size()[1], column=0, columnspan=3, sticky='ew', pady=(8, 0))
         for label, fn, style in (('Launch robot + MoveIt + RViz', self.launch_stack, 'Primary.TButton'),
                                  ('Launch syringe controller', self.launch_syringe, 'TButton'),
-                                 ('Physical preflight', lambda: self.run('Preflight', ros_run('surface_printing', 'hardware_preflight')), 'TButton')):
+                                 ('Physical preflight', self.preflight, 'TButton')):
             ttk.Button(frame, text=label, style=style, command=lambda fn=fn: self.guard(fn)).pack(fill='x', pady=3)
         right = self.card(cols, 'Physical robot and pump', 'Used only in physical mode.', column=1, row=0, padx=(8, 0))
         self.field(right, 'robot_ip', 'UR5e IP', '192.168.1.102')
@@ -386,6 +391,10 @@ class PrintingApp:
                      callback=checked)
         else:
             self.run('Robot stack', argv, background=True)
+
+    def preflight(self):
+        self.require_tool()
+        self.run('Preflight', ros_run('surface_printing', 'hardware_preflight'))
 
     def launch_syringe(self):
         if self.session().simulation:
@@ -543,7 +552,18 @@ class PrintingApp:
             theme.live_validate(entry, var, (None, None))
         self.buttons(reg, [('Convert object CSV → world CSV', self.convert_path)])
 
+    def tool_blocks_physical(self):
+        """Physical work needs the tool confirmed on the Tool tab (calibrated: true)."""
+        tool = getattr(self, 'tool', None)
+        return bool(tool and self.get('mode') == 'physical' and not tool.calibrated())
+
+    def require_tool(self):
+        if self.tool_blocks_physical():
+            raise ValueError('The tool is not confirmed (printing_tool.yaml has calibrated: false). '
+                             'Finish the steps on the Tool tab before physical capture, preflight or execution.')
+
     def capture_path(self):
+        self.require_tool()
         self.designer.generate()
 
     def convert_path(self):
@@ -662,7 +682,10 @@ class PrintingApp:
         values = tuple(self.get(k) for k in self.job_fields)
         csv = Path(self.get('world_csv')).expanduser()
         fingerprint = hashlib.sha256(csv.read_bytes()).hexdigest() if csv.is_file() else None
-        return values, fingerprint
+        # A needle/TCP change invalidates plans and checks made with the old tool.
+        tool = Path(self.get('workspace')).expanduser() / 'src/ur5e_toolheads/config/printing_tool.yaml'
+        tool_print = hashlib.sha256(tool.read_bytes()).hexdigest() if tool.is_file() else None
+        return values, fingerprint, tool_print
 
     def signature(self):
         p = Path(self.get('trajectory')).expanduser()
@@ -807,6 +830,7 @@ class PrintingApp:
                              f'{PLAN_MAX_AGE_SEC // 60} minutes old). Plan and check again.')
         if not self.confirmed.get():
             raise ValueError('Review RViz and acknowledge the checklist first')
+        self.require_tool()
         if self.session().simulation and not self.mock_isolated.get():
             raise ValueError('Confirm mock isolation on the Session tab')
         argv = self.execution_args(True)
@@ -841,6 +865,9 @@ class PrintingApp:
     def diagnostic(self, name, argv, seconds):
         """Read-only commands are time-bounded so they can never hold the console."""
         self.run(name, bounded(argv, seconds) if shutil.which('timeout') else argv)
+
+    def diagnostic_with_callback(self, name, argv, seconds, callback):
+        self.run(name, bounded(argv, seconds) if shutil.which('timeout') else argv, callback=callback)
 
     def diagnostics_page(self):
         p = self.pages['6  Diagnostics']
@@ -886,6 +913,9 @@ class PrintingApp:
                 raise ValueError(f'The selected workspace is not sourced. Close the GUI, source {expected}/setup.bash, then relaunch.')
         self.log(name, f'[domain {s.domain}, {s.mode}] '+shlex.join(argv), tag='cmd')
         self.processes.start(name, argv, s, 'background' if background else kind)
+        if name == 'Robot stack':
+            from .tool_config import geometry_print
+            self.stack_tool_print = geometry_print(s.workspace)
         if self.mock_window and self.mock_window.session == s and not stop:
             self.mock_window.started_job(name)
         if not background and not stop:
@@ -1062,6 +1092,17 @@ class PrintingApp:
         text, colour = (('WORKSPACE SOURCED', p['ok']) if ros and sourced else
                         ('ROS SOURCED · WORKSPACE NOT', p['warn']) if ros else ('ROS NOT SOURCED', p['danger']))
         self.ros_badge.configure(text=text, bg=colour, fg='white')
+        tool = getattr(self, 'tool', None)
+        if tool is not None:
+            if tool.config is None:
+                text, colour = 'TOOL FILE MISSING', p['danger']
+            elif tool.stack_outdated():
+                text, colour = 'TOOL CHANGED · RESTART STACK', p['warn']
+            elif tool.calibrated():
+                text, colour = 'TOOL CONFIRMED', p['ok']
+            else:
+                text, colour = 'TOOL NOT CONFIRMED', p['danger'] if physical else p['warn']
+            self.tool_badge.configure(text=text, bg=colour, fg='white')
 
     def update_steps(self):
         path_ok = Path(self.get('world_csv')).expanduser().is_file()
@@ -1117,6 +1158,8 @@ class PrintingApp:
             self.refresh_jobs()
             self.update_indicators()
             self.refresh_lines()
+            if hasattr(self, 'tool'):
+                self.tool.tick()
         except Exception:  # noqa: BLE001 - a display refresh must never stop the clock
             self.log('GUI', 'Display refresh error: ' + traceback.format_exc(limit=1).strip().splitlines()[-1], tag='error')
         finally:
@@ -1160,6 +1203,8 @@ class PrintingApp:
         if self.task == name:
             self.task = None
         reason = failure_reason(job.tail) if (job and value) else ''
+        if name == 'Robot stack' and hasattr(self, 'tool'):
+            self.tool.stack_exited()
         outcome = action_outcome(name, job.tail) if (job and value == 0) else ''
         if value == 0 and outcome:
             # ros2 CLI exits 0 even when a goal is rejected/aborted or STOP is refused.
