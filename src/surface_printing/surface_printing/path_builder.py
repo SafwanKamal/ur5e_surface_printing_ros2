@@ -26,7 +26,8 @@ from .lead_helix_geometry import lead_helix_points
 from .tube_geometry import tube_points
 
 MAX_POINTS = 100001
-MAX_EXTENT_MM = 250.0
+MAX_EXTENT_MM = 250.0  # default limit for designed paths
+MAX_EXTENT_LIMIT_MM = 800.0  # hard ceiling for 'extent_limit_mm' (workspace-calibration moves)
 
 # Shape -> (parameter, default, low, high, integer?) in the order the GUI shows.
 SHAPES = {
@@ -305,8 +306,9 @@ def build(spec):
     lows = [min(q[i] for q in world) for i in range(3)]
     highs = [max(q[i] for q in world) for i in range(3)]
     extent = [h - lo for lo, h in zip(lows, highs)]
-    if max(extent) > MAX_EXTENT_MM:
-        raise ValueError(f'Path spans {max(extent):.1f} mm; the limit is {MAX_EXTENT_MM:g} mm')
+    limit = extent_limit(spec)
+    if max(extent) > limit:
+        raise ValueError(f'Path spans {max(extent):.1f} mm; the limit is {limit:g} mm')
     length = sum(math.dist(a, b) for a, b in zip(world, world[1:]))
     if length <= 0:
         raise ValueError('Path has no length')
@@ -314,6 +316,61 @@ def build(spec):
                 rises=max(q[2] for q in world) > 1e-6 or p['shape'] in THREE_D,
                 needs_downward=p['shape'] in THREE_D or any(abs(q[2]) > 1e-6 for q in world))
     return world, phases, info
+
+
+def extent_limit(spec):
+    """Largest allowed span in mm: 250 by default, up to 800 when the spec asks for it."""
+    if spec.get('extent_limit_mm') in (None, ''):
+        return MAX_EXTENT_MM
+    return _value(spec, 'extent_limit_mm', MAX_EXTENT_MM, 1, MAX_EXTENT_LIMIT_MM, False)
+
+
+# ---------------------------------------------------------------------------
+# Point-to-point moves (workspace calibration): lift, travel, descend
+# ---------------------------------------------------------------------------
+GOTO_MAX_CLEARANCE_MM = 100.0
+
+
+def validate_goto(spec):
+    """Check a move spec ({'target_world_m': [x, y, z], 'clearance_mm': c}) without live state."""
+    target = spec.get('target_world_m')
+    try:
+        target = tuple(float(v) for v in target)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('target_world_m must be three numbers (metres)') from exc
+    if len(target) != 3 or not all(math.isfinite(v) for v in target):
+        raise ValueError('target_world_m must be three finite numbers (metres)')
+    clearance = _value(spec, 'clearance_mm', 10.0, 0, GOTO_MAX_CLEARANCE_MM, False)
+    return target, clearance
+
+
+def goto_offsets(start_m, target_m, clearance_mm):
+    """Relative waypoints (mm) from the tip: up to a safe height, across, then down.
+
+    The travel height is ``clearance_mm`` above the higher of the start and the
+    target, so the needle never drags across the board. Repeated points are dropped.
+    """
+    d = [(t - s) * 1000.0 for s, t in zip(start_m, target_m)]
+    travel = max(0.0, d[2]) + clearance_mm
+    raw = [(0.0, 0.0, 0.0), (0.0, 0.0, travel), (d[0], d[1], travel), (d[0], d[1], d[2])]
+    points = [raw[0]]
+    for q in raw[1:]:
+        if math.dist(q, points[-1]) > 1e-3:
+            points.append(q)
+    if len(points) < 2:
+        raise ValueError('The tip is already at this target (within 0.001 mm)')
+    return points
+
+
+def resolve_goto(spec, start_m):
+    """Turn a move spec into an ordinary 'waypoints' spec for a tip at ``start_m``."""
+    target, clearance = validate_goto(spec)
+    points = goto_offsets(start_m, target, clearance)
+    resolved = {k: v for k, v in spec.items() if k not in ('target_world_m', 'clearance_mm')}
+    resolved.update(shape='waypoints', plane='xy', yaw=0, pitch_deg=0, roll=0, direction=1, passes=1,
+                    waypoints='; '.join(','.join(f'{c:.4f}' for c in q) for q in points[1:]))
+    resolved.setdefault('extent_limit_mm', MAX_EXTENT_LIMIT_MM)
+    return resolved
 
 
 def world_points(spec, start_m):

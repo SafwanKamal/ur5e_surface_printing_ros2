@@ -14,7 +14,7 @@ from moveit_msgs.srv import GetPositionFK
 
 from .common import WorkNode
 from .demo_safety import live_model, validate_tube_tool
-from .path_builder import build, needle_parameters, world_poses
+from .path_builder import build, needle_parameters, resolve_goto, validate_goto, world_poses
 from .tube_geometry import normalized_orientation
 
 
@@ -28,8 +28,15 @@ def run(node):
     if not math.isfinite(max_tilt) or not 0 < max_tilt <= 45:
         raise ValueError('max_nozzle_tilt_deg must be in (0, 45]')
     spec = json.loads(Path(spec_path).read_text())
-    # Validate the design completely before touching live state.
-    offsets, _, preview = build(spec)
+    requested = spec
+    # A move spec ({'target_world_m': ...}) is resolved against the captured tip below;
+    # validate everything that does not need live state first.
+    goto = 'target_world_m' in spec
+    if goto:
+        target, _ = validate_goto(spec)
+        build(resolve_goto(spec, (target[0], target[1], target[2] + 0.001)))
+    else:
+        build(spec)
     needle_parameters(spec)  # validate needle settings before touching live state
     xml, _ = live_model(node)
     validate_tube_tool(xml, simulation=simulation)
@@ -63,6 +70,9 @@ def run(node):
     # With a fixed (captured) needle, paths that leave the print plane need it pointing
     # down. In surface mode the needle is set relative to the surface instead and the
     # builder limits how far it may turn from the captured direction.
+    if goto:
+        spec = resolve_goto(spec, start)
+    _, _, preview = build(spec)
     surface_mode = spec.get('needle_mode', 'captured') == 'surface'
     if preview['needs_downward'] and not surface_mode and tilt > max_tilt:
         raise RuntimeError(f'Nozzle is {tilt:.1f} degrees from downward; this path leaves the '
@@ -76,9 +86,12 @@ def run(node):
         for i, (point, orientation) in enumerate(zip(points, quats)):
             writer.writerow([0, i, *point, *orientation] + (list(phases[i]) if phases else []))
     Path(str(output) + '.spec.json').write_text(json.dumps(
-        {'spec': spec, 'start_m': start, 'quaternion': q, 'nozzle_tilt_deg': tilt,
+        {'spec': spec, 'request': requested, 'start_m': start, 'quaternion': q, 'nozzle_tilt_deg': tilt,
          'needle': {k: v for k, v in info.items() if k.startswith('needle_')},
          'points': info['points'], 'length_mm': info['length_mm']}, indent=2))
+    if goto:
+        node.get_logger().info(f'MOVE TARGET world m={list(requested["target_world_m"])}; '
+                               f'clearance={requested.get("clearance_mm", 10)} mm')
     node.get_logger().info(
         f'PATH ONLY: {output}; shape={spec.get("shape")}; {info["points"]} points; '
         f'length={info["length_mm"]:.2f} mm; extent mm={[round(v, 2) for v in info["extent_mm"]]}; '

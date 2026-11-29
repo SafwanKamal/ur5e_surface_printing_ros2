@@ -20,7 +20,8 @@ from .commands import (Session, PlanGate, PLAN_MAX_AGE_SEC, MAX_DURATION_SEC,
 from .processes import ProcessManager
 from . import theme
 
-PAGES = ('1  Session', '2  Geometry', '3  Path', '4  Plan & Print', '5  Syringe', '6  Diagnostics', '7  Tool')
+PAGES = ('1  Session', '2  Geometry', '3  Path', '4  Plan & Print', '5  Syringe', '6  Diagnostics', '7  Tool',
+         '8  Calibration')
 # Keep the plan expiry margin so the executor's own 300 s age test cannot race us.
 EXPIRY_MARGIN_SEC = 15
 LOG_LIMIT = 3000
@@ -71,6 +72,8 @@ class PrintingApp:
         self.diagnostics_page()
         from .tool_tab import ToolTab
         self.tool = ToolTab(self, self.pages['7  Tool'])
+        from .calibration_tab import CalibrationTab
+        self.calibration = CalibrationTab(self, self.pages['8  Calibration'])
         panes.add(self.build_log_panel(panes), weight=1)
         self.root.after(100, lambda: self._initial_sash(panes))
         self.plan_state = tk.StringVar(value='No checked plan | execute is locked')
@@ -111,7 +114,7 @@ class PrintingApp:
         self.ros_badge.pack(side='left', padx=6)
         self.tool_badge = tk.Label(header, text='', font=theme.font(9, 'bold'), padx=8, pady=3, cursor='hand2')
         self.tool_badge.pack(side='left', padx=6)
-        self.tool_badge.bind('<Button-1>', lambda event: self.notebook.select(len(PAGES) - 1))
+        self.tool_badge.bind('<Button-1>', lambda event: self.notebook.select(PAGES.index('7  Tool')))
         self.status = tk.StringVar(value='MOCK MODE | No workflow running')
         tk.Label(header, textvariable=self.status, bg=p['header'], fg=p['header_text'],
                  font=theme.font(10)).pack(side='right')

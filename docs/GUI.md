@@ -338,3 +338,6 @@ skips when DISPLAY is absent; on a normal Linux test host run
 `xvfb-run -a python3 -m unittest discover -s tests -p test_gui_desktop.py -v`. Neither substitutes
 for a `colcon` build and a full mock ROS/RViz rehearsal on the lab PC, followed by
 bounded hardware and stop validation.
+
+## Calibration tab
+Save a workspace centre, click squares of a 20 x 20 in board to send the tip there, and print a matching paper board. See [CALIBRATION.md](CALIBRATION.md).
