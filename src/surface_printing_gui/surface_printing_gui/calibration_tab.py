@@ -37,7 +37,7 @@ class CalibrationTab:
 
         top = app.columns(page)
         left = app.card(top, 'Workspace centre', 'Jog or freedrive the needle tip to the point that should be '
-                        'the middle of the board (touching the paper), then save it. Optionally jog along the '
+                        'the CENTRE mark on the paper (touching it), then save it. Optionally jog along the '
                         'board +X edge and save that point to set the board rotation.', column=0, padx=(0, 8))
         self.centre_text = tk.StringVar(value='')
         self.centre_label = ttk.Label(left, textvariable=self.centre_text, justify='left', wraplength=520)
@@ -454,8 +454,16 @@ class CalibrationTab:
     def local_to_canvas(self, u, v):
         margin, cell, cells = self.geometry()
         scale = cell / ((self.board.cell_m) if self.board else ws.INCH_M)
+        mx, my = self.mark_xy()
+        return mx + u * scale, my - v * scale
+
+    def mark_xy(self):
+        """Canvas position of the centre mark (the saved centre point)."""
+        margin, cell, cells = self.geometry()
+        offset = self.board.mark_offset_in if self.board else ws.DEFAULT_MARK_OFFSET_IN
+        cell_in = self.board.cell_in if self.board else ws.DEFAULT_CELL_IN
         mid = margin + cells * cell / 2
-        return mid + u * scale, mid - v * scale
+        return mid + offset[0] / cell_in * cell, mid - offset[1] / cell_in * cell
 
     def cell_from_xy(self, x, y):
         margin, cell, cells = self.geometry()
@@ -487,11 +495,12 @@ class CalibrationTab:
             c.create_text(margin - 12, y, text=str(j + 1), font=('TkDefaultFont', 8, 'bold'))
             c.create_text(margin + size + 12, y, text=str(j + 1), font=('TkDefaultFont', 8, 'bold'))
         mid = margin + size / 2
-        c.create_oval(mid - 7, mid - 7, mid + 7, mid + 7, width=2)
-        c.create_line(mid, mid, mid + 3 * cell, mid, arrow='last', width=2, fill=p['danger'])
-        c.create_line(mid, mid, mid, mid - 3 * cell, arrow='last', width=2, fill=p['ok'])
-        c.create_text(mid + 3 * cell + 4, mid - 8, text='+X', fill=p['danger'], font=('TkDefaultFont', 9, 'bold'))
-        c.create_text(mid + 14, mid - 3 * cell, text='+Y', fill=p['ok'], font=('TkDefaultFont', 9, 'bold'))
+        mx, my = self.mark_xy()
+        c.create_oval(mx - 7, my - 7, mx + 7, my + 7, width=2)
+        c.create_line(mx, my, mx + 3 * cell, my, arrow='last', width=2, fill=p['danger'])
+        c.create_line(mx, my, mx, my - 3 * cell, arrow='last', width=2, fill=p['ok'])
+        c.create_text(mx + 3 * cell + 4, my - 8, text='+X', fill=p['danger'], font=('TkDefaultFont', 9, 'bold'))
+        c.create_text(mx + 14, my - 3 * cell, text='+Y', fill=p['ok'], font=('TkDefaultFont', 9, 'bold'))
         if not enabled:
             c.create_rectangle(mid - 190, mid - 22, mid + 190, mid + 22, fill='white', outline=p['border'])
             c.create_text(mid, mid, text='Save a workspace centre to enable the board', fill=p['muted'],
@@ -541,6 +550,7 @@ class CalibrationTab:
                                                 filetypes=[('PDF', '*.pdf')])
         if not filename:
             return
-        path, count = board_pdf.write_pdf(filename, layout, cells, cell_in)
+        offset = self.board.mark_offset_in if self.board else ws.DEFAULT_MARK_OFFSET_IN
+        path, count = board_pdf.write_pdf(filename, layout, cells, cell_in, mark_offset_in=offset)
         self.app.log('Calibration', f'Printable board written: {path} ({count} page{"s" if count > 1 else ""}). '
                      'Print at 100 % / Actual size.', tag='ok')

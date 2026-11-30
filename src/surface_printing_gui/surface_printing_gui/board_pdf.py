@@ -2,7 +2,8 @@
 
 The board matches the Calibration tab: ``cells`` x ``cells`` squares of
 ``cell_in`` inches, columns A.. along +X (left to right), rows 1.. along +Y
-(bottom to top), the workspace centre point at the middle of the board, and a
+(bottom to top), the workspace centre mark half a square left of the grid middle
+(middle of column J on the row 10/11 line; see workspace.DEFAULT_MARK_OFFSET_IN), and a
 small cross at the centre of every square where the needle should arrive.
 
 Layouts:
@@ -150,7 +151,7 @@ def tiling(layout, cells, cell_in):
     return (width, height), cols, rows
 
 
-def draw_board(c, cells, cell, shade=0.82):
+def draw_board(c, cells, cell, shade=0.82, mark=(-0.5, 0.0)):
     """Whole board in board coordinates (points, origin at the A1 outer corner)."""
     size = cells * cell
     c.gray(shade)
@@ -176,20 +177,26 @@ def draw_board(c, cells, cell, shade=0.82):
             c.line(x - arm, y, x + arm, y)
             c.line(x, y - arm, x, y + arm)
             c.text(i * cell + 2.2, j * cell + 2.4, f'{column_label(i)}{j + 1}', label)
-    # Centre point and axes.
+    # Centre point and axes (``mark`` = offset of the centre from the grid middle, in squares).
     mid = size / 2
+    mx, my = mid + mark[0] * cell, mid + mark[1] * cell
+    _centre(c, mx, my, cell, mid)
+
+
+def _centre(c, mx, my, cell, mid):
+    """Centre cross, circle and +X/+Y arrows at (mx, my)."""
     c.width(1.2)
-    c.circle(mid, mid, min(0.32 * cell, 14))
-    c.line(mid - 0.55 * cell, mid, mid + 0.55 * cell, mid)
-    c.line(mid, mid - 0.55 * cell, mid, mid + 0.55 * cell)
-    c.circle(mid, mid, 1.3, fill=True)
+    c.circle(mx, my, min(0.3 * cell, 14))
+    c.line(mx - 0.42 * cell, my, mx + 0.42 * cell, my)
+    c.line(mx, my - 0.42 * cell, mx, my + 0.42 * cell)
+    c.circle(mx, my, 1.3, fill=True)
     c.width(1.6)
-    length = min(2.6 * cell, mid - 0.2 * cell)
-    c.arrow(mid + 0.6 * cell, mid, mid + length, mid, head=10)
-    c.arrow(mid, mid + 0.6 * cell, mid, mid + length, head=10)
-    c.text(mid + length + 3, mid - 4, '+X', 11, 'F2')
-    c.text(mid + 5, mid + length - 2, '+Y', 11, 'F2')
-    c.text(mid + 0.6 * cell, mid - 0.5 * cell, 'CENTRE', 6.5, 'F2')
+    length = min(2.6 * cell, 2 * mid - mx - 0.4 * cell, 2 * mid - my - 0.4 * cell)
+    c.arrow(mx + 0.6 * cell, my, mx + length, my, head=10)
+    c.arrow(mx, my + 0.6 * cell, mx, my + length, head=10)
+    c.text(mx + length + 3, my - 4, '+X', 11, 'F2')
+    c.text(mx + 5, my + length - 2, '+Y', 11, 'F2')
+    c.text(mx + 0.2 * cell, my - 0.36 * cell, 'CENTRE', 6.5, 'F2')
 
 
 def edge_labels(c, cells, cell, sides, gap=5.0, size=9, columns=None, rows=None):
@@ -252,7 +259,7 @@ def window(cells, count):
     return (cells - count) // 2
 
 
-def build_window(layout, cells, cell_in, title):
+def build_window(layout, cells, cell_in, title, mark=(-0.5, 0.0)):
     """One sheet: the largest whole-square window of the board around its centre."""
     (page_w, page_h), (ncols,), (nrows,) = tiling(layout, cells, cell_in)
     cell = cell_in * PT
@@ -261,7 +268,7 @@ def build_window(layout, cells, cell_in, title):
     tw, th = ncols * cell, nrows * cell
     ox, oy = (pw - tw) / 2, (ph - th) / 2
     board_c = Canvas()
-    draw_board(board_c, cells, cell)
+    draw_board(board_c, cells, cell, mark=mark)
     c = Canvas()
     c.push()
     c.clip(ox, oy, tw, th)
@@ -288,14 +295,14 @@ def build_window(layout, cells, cell_in, title):
     return [((pw, ph), c.data())]
 
 
-def build_pages(layout='letter', cells=20, cell_in=1.0, title='Workspace calibration board'):
+def build_pages(layout='letter', cells=20, cell_in=1.0, title='Workspace calibration board', mark=(-0.5, 0.0)):
     if layout.endswith('-max'):
-        return build_window(layout, cells, cell_in, title)
+        return build_window(layout, cells, cell_in, title, mark)
     (page_w, page_h), cols, rows = tiling(layout, cells, cell_in)
     cell = cell_in * PT
     pw, ph = page_w * PT, page_h * PT
     board_c = Canvas()
-    draw_board(board_c, cells, cell)
+    draw_board(board_c, cells, cell, mark=mark)
     board_ops = board_c.ops
     pages = []
     size_text = f'{cells} x {cells} squares of {cell_in:g} in ({cells * cell_in:g} x {cells * cell_in:g} in)'
@@ -327,7 +334,7 @@ def build_pages(layout='letter', cells=20, cell_in=1.0, title='Workspace calibra
             top = ph - (ph - th) / 2
             if layout == 'single':
                 c.text(ox, top + 34, title, 16, 'F2')
-                c.text(ox, top + 20, size_text + '. Centre of the board = saved workspace centre point. '
+                c.text(ox, top + 20, size_text + '. The CENTRE mark = saved workspace centre point. '
                        'Align +X / +Y with the robot world axes (RViz).', 9)
                 scale_bar(c, ox, oy - 40)
                 c.text(ox, oy - 54, 'Print at 100 % (actual size). Check the scale bar and one full row '
@@ -348,8 +355,10 @@ def build_pages(layout='letter', cells=20, cell_in=1.0, title='Workspace calibra
     return pages
 
 
-def write_pdf(filename, layout='letter', cells=20, cell_in=1.0, title='Workspace calibration board'):
-    pages = build_pages(layout, cells, cell_in, title)
+def write_pdf(filename, layout='letter', cells=20, cell_in=1.0, title='Workspace calibration board',
+              mark_offset_in=(-0.5, 0.0)):
+    mark = tuple(float(v) / cell_in for v in mark_offset_in)
+    pages = build_pages(layout, cells, cell_in, title, mark)
     objects = {}
     page_ids = []
     next_id = 5

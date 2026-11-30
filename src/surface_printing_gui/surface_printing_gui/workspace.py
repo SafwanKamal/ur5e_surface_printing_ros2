@@ -17,6 +17,11 @@ from pathlib import Path
 INCH_M = 0.0254
 DEFAULT_CELLS = 20
 DEFAULT_CELL_IN = 1.0
+# Where the centre mark (the saved centre point) sits relative to the middle of the
+# square grid, in inches (+X right, +Y up on the board). -0.5 puts it half a square
+# left of the grid middle: at the middle of column J's bottom/top edge between rows
+# 10 and 11, so single-sheet windows are symmetric left/right.
+DEFAULT_MARK_OFFSET_IN = (-0.5, 0.0)
 MAX_HEIGHT_MM = 50.0
 MAX_CLEARANCE_MM = 100.0
 LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -49,6 +54,7 @@ class Board:
     saved_at: float = field(default_factory=time.time)
     tool_print: str = ''
     note: str = ''
+    mark_offset_in: tuple = DEFAULT_MARK_OFFSET_IN
 
     def __post_init__(self):
         centre = tuple(float(v) for v in self.centre_m)
@@ -64,6 +70,11 @@ class Board:
         if not 0.1 <= float(self.cell_in) <= 4:
             raise ValueError('Cell size must be between 0.1 and 4 inches')
         self.cell_in = float(self.cell_in)
+        offset = tuple(float(v) for v in self.mark_offset_in)
+        if len(offset) != 2 or not all(math.isfinite(v) and abs(v) <= self.cells * self.cell_in / 2
+                                       for v in offset):
+            raise ValueError('The centre mark offset must be two numbers inside the board (inches)')
+        self.mark_offset_in = offset
 
     # ------------------------------------------------------------ dimensions
     @property
@@ -77,6 +88,11 @@ class Board:
     @property
     def half_m(self):
         return self.size_m / 2
+
+    @property
+    def grid_origin_local(self):
+        """Board-frame (u, v) of the grid's -X/-Y (A1) outer corner; the centre mark is (0, 0)."""
+        return (-self.half_m - self.mark_offset_in[0] * INCH_M, -self.half_m - self.mark_offset_in[1] * INCH_M)
 
     # ----------------------------------------------------------- addressing
     def name(self, i, j):
@@ -103,11 +119,13 @@ class Board:
     def cell_centre_local(self, i, j):
         """Board-frame (u, v) metres of a cell centre."""
         self.check_cell(i, j)
-        return ((i + 0.5) * self.cell_m - self.half_m, (j + 0.5) * self.cell_m - self.half_m)
+        u0, v0 = self.grid_origin_local
+        return (u0 + (i + 0.5) * self.cell_m, v0 + (j + 0.5) * self.cell_m)
 
     def cell_at_local(self, u, v):
-        i = math.floor((u + self.half_m) / self.cell_m)
-        j = math.floor((v + self.half_m) / self.cell_m)
+        u0, v0 = self.grid_origin_local
+        i = math.floor((u - u0) / self.cell_m)
+        j = math.floor((v - v0) / self.cell_m)
         return (i, j) if 0 <= i < self.cells and 0 <= j < self.cells else None
 
     # ---------------------------------------------------------- transforms
@@ -139,22 +157,26 @@ class Board:
 
     def on_board(self, x, y, margin_m=1e-6):
         u, v = self.to_local(x, y)
-        return abs(u) <= self.half_m + margin_m and abs(v) <= self.half_m + margin_m
+        u0, v0 = self.grid_origin_local
+        return (u0 - margin_m <= u <= u0 + self.size_m + margin_m and
+                v0 - margin_m <= v <= v0 + self.size_m + margin_m)
 
     def corners_world(self):
-        h = self.half_m
-        return [self.to_world(u, v) for u, v in ((-h, -h), (h, -h), (h, h), (-h, h))]
+        u0, v0 = self.grid_origin_local
+        s = self.size_m
+        return [self.to_world(u, v) for u, v in ((u0, v0), (u0 + s, v0), (u0 + s, v0 + s), (u0, v0 + s))]
 
     # --------------------------------------------------------- persistence
     def to_json(self):
         data = asdict(self)
         data['centre_m'] = list(self.centre_m)
+        data['mark_offset_in'] = list(self.mark_offset_in)
         data['size_in'] = self.cells * self.cell_in
         return data
 
     @classmethod
     def from_json(cls, data):
-        keys = ('centre_m', 'yaw_deg', 'cells', 'cell_in', 'saved_at', 'tool_print', 'note')
+        keys = ('centre_m', 'yaw_deg', 'cells', 'cell_in', 'saved_at', 'tool_print', 'note', 'mark_offset_in')
         return cls(**{k: data[k] for k in keys if k in data})
 
 

@@ -9,6 +9,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from . import tcp_calibration as pivot
 from . import theme
 from . import tool_config as tc
 from .commands import bounded
@@ -82,6 +83,30 @@ class ToolTab:
                      '(within about 1 mm)', self.measured)
         self.confirm_button = app.buttons(confirm, [('Confirm tool calibrated', self.confirm)],
                                           primary=('Confirm tool calibrated',))[0]
+
+        self.pivot_poses = []
+        self.vertical_q = None
+        self.pivot_result = None
+        self.pivot_proposal = None
+        self.use_axis = tk.BooleanVar(value=False)
+        meas = app.card(page, 'Measure the TCP by pivoting (optional, replaces CAD/needle-length values)',
+                        'Put the needle tip on one fixed point (e.g. the board centre cross) and keep it there. '
+                        'Capture a pose, re-orient the tool around the tip (freedrive), capture again: at least '
+                        f'{pivot.MIN_POSES} poses, tilted ≥ {pivot.MIN_SPREAD_DEG:g}° apart in different directions. '
+                        'This measures the tip position. For the needle DIRECTION (optional) point the needle '
+                        'straight down and use “Capture needle-vertical pose”.')
+        self.pivot_text = tk.StringVar(value='No poses captured.')
+        self.pivot_label = ttk.Label(meas, textvariable=self.pivot_text, justify='left', wraplength=1000)
+        self.pivot_label.grid(row=meas.grid_size()[1], column=0, columnspan=3, sticky='w')
+        app.buttons(meas, [('Capture pivot pose', self.capture_pivot),
+                           ('Capture needle-vertical pose', self.capture_vertical),
+                           ('Remove last pose', self.remove_pivot), ('Clear poses', self.clear_pivot)],
+                    primary=('Capture pivot pose',))
+        app.checkbox(meas, 'Also apply the measured needle direction (only if the vertical pose was carefully '
+                     'aligned)', self.use_axis)
+        self.pivot_apply = app.buttons(meas, [('Apply measured TCP', self.apply_pivot)],
+                                       primary=('Apply measured TCP',))[0]
+        self.pivot_apply.configure(state='disabled')
 
         v['tool_preset'].trace_add('write', self.preset_chosen)
         for key in ('tool_mode', 'tool_value'):
@@ -301,6 +326,125 @@ class ToolTab:
         self.measured.set(False)
         self.app.log('Tool', f'Tool confirmed: calibrated: true (backup {backup})', tag='ok')
         self.reload()
+
+    # ------------------------------------------------------------- pivoting
+    def read_flange(self, then, retries=1):
+        name = 'Read flange pose'
+
+        def finished(code):
+            samples = pivot.parse_samples(self.app.processes.output(name))
+            if not pivot.steady(samples) and retries > 0:
+                self.app.root.after(500, lambda: self.app.guard(lambda: self.read_flange(then, retries - 1)))
+                return
+            if not samples:
+                self.app.log('Tool', 'No world -> tool0 transform received; is the robot stack running?',
+                             tag='error')
+                return
+            if not pivot.steady(samples):
+                self.app.log('Tool', 'Pose not captured: the tool moved while it was being read. Hold it still '
+                             'and capture again.', tag='warn')
+                return
+            then(samples[-1])
+        self.app.diagnostic_with_callback(name, ['ros2', 'run', 'tf2_ros', 'tf2_echo', 'world', 'tool0', '-p', '6'],
+                                          4, finished)
+
+    def capture_pivot(self):
+        if self.app.processes.moving():
+            raise ValueError('Capture poses with the robot standing still')
+
+        def add(pose):
+            if self.pivot_poses and min(
+                    pivot.rotation_angle_deg(pivot.quat_matrix(q), pivot.quat_matrix(pose[1]))
+                    for _, q in self.pivot_poses) < 2.0:
+                self.app.log('Tool', 'Pose not added: re-orient the tool more (≥ 2°) from every captured pose',
+                             tag='warn')
+                return
+            self.pivot_poses.append(pose)
+            self.app.log('Tool', f'Pivot pose {len(self.pivot_poses)} captured', tag='ok')
+            self.update_pivot()
+        self.read_flange(add)
+
+    def capture_vertical(self):
+        def store(pose):
+            self.vertical_q = pose[1]
+            self.app.log('Tool', 'Needle-vertical pose captured', tag='ok')
+            self.update_pivot()
+        self.read_flange(store)
+
+    def remove_pivot(self):
+        if not self.pivot_poses:
+            raise ValueError('No poses captured')
+        self.pivot_poses.pop()
+        self.update_pivot()
+
+    def clear_pivot(self):
+        self.pivot_poses.clear()
+        self.vertical_q = None
+        self.update_pivot()
+
+    def update_pivot(self):
+        self.pivot_result = self.pivot_proposal = None
+        lines = [f'{len(self.pivot_poses)} pivot pose(s)' +
+                 ('; needle-vertical pose captured' if self.vertical_q else '')]
+        ok = False
+        style = 'TLabel'
+        if len(self.pivot_poses) >= 3 and self.config is not None:
+            try:
+                r = pivot.solve_pivot(self.pivot_poses)
+                axis = pivot.needle_axis_tool0(self.vertical_q) if self.vertical_q else None
+                prop = pivot.proposal(self.config, r, axis)
+                self.pivot_result, self.pivot_proposal = r, prop
+                ok, problems = pivot.quality(r)
+                lines.append(f'Tip in tool0: {", ".join(f"{v * 1000:.2f}" for v in r["tip_tool0_m"])} mm  '
+                             f'(flange-to-tip {prop["flange_to_tip_mm"]:.2f} mm, sideways {prop["sideways_mm"]:.2f} mm)')
+                lines.append(f'Fixed point (world): {", ".join(f"{v:.4f}" for v in r["point_world_m"])} m')
+                lines.append(f'Residual {r["rms_mm"]:.3f} mm RMS, worst {r["max_mm"]:.3f} mm; orientation spread '
+                             f'{r["spread_deg"]:.0f}°')
+                lines.append('Change from printing_tool.yaml: ' +
+                             ', '.join(f'{a} {v:+.2f}' for a, v in zip('xyz', prop['shift_mm'])) +
+                             f' mm (|{prop["shift_total_mm"]:.2f}| mm, tool0 axes)')
+                if prop['axis_change_deg'] is not None:
+                    lines.append(f'Measured needle direction differs from the file by {prop["axis_change_deg"]:.2f}°')
+                lines.extend('• ' + p for p in problems)
+                style = 'Ready.TLabel' if ok and r['rms_mm'] <= pivot.GOOD_RMS_MM else 'Warn.TLabel' if ok                     else 'Lock.TLabel'
+            except ValueError as exc:
+                lines.append(str(exc))
+                style = 'Lock.TLabel'
+        elif self.pivot_poses:
+            lines.append('Capture more poses to compute the tip.')
+        self.pivot_text.set('\n'.join(lines))
+        self.pivot_label.configure(style=style)
+        self.pivot_apply.configure(state='normal' if ok else 'disabled')
+
+    def apply_pivot(self):
+        if self.app.processes.moving():
+            raise ValueError('Stop robot/pump motion before changing the tool')
+        if self.pivot_result is None:
+            raise ValueError('Capture pivot poses first')
+        ok, problems = pivot.quality(self.pivot_result)
+        if not ok:
+            raise ValueError('\n'.join(problems))
+        prop = self.pivot_proposal
+        axis = self.use_axis.get()
+        if axis and self.vertical_q is None:
+            raise ValueError('Capture the needle-vertical pose first, or untick the needle-direction box')
+        if not messagebox.askyesno(
+                'Apply measured TCP?',
+                f'Write the pivot-measured tip to printing_tool.yaml?\n\n'
+                f'Moves the TCP by {prop["shift_total_mm"]:.2f} mm (residual {self.pivot_result["rms_mm"]:.3f} mm '
+                f'RMS)' + (f' and turns the needle axis by {prop["axis_change_deg"]:.2f}°' if axis else '') +
+                '.\n\nThis sets calibrated: false. Then restart the robot stack, check the live TCP and '
+                'confirm on this tab.', default='no'):
+            return
+        self.last_backup = pivot.apply_measured(self.app.get('workspace'), prop, axis)
+        self.live_tip = None
+        self.measured.set(False)
+        self.app.invalidate()
+        self.app.log('Tool', f'Measured TCP applied (pivot, {self.pivot_result["poses"]} poses, '
+                     f'{self.pivot_result["rms_mm"]:.3f} mm RMS); calibrated: false. Backup: {self.last_backup}',
+                     tag='warn')
+        self.reload()
+        self.update_pivot()
 
     def tick(self):
         """Called once a second by the app clock."""

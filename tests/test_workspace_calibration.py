@@ -26,8 +26,13 @@ class BoardGeometry(unittest.TestCase):
         self.assertEqual(self.board.cells, 20)
         self.assertAlmostEqual(self.board.size_m, 20 * INCH)
         corners = self.board.corners_world()
-        self.assertAlmostEqual(corners[0][0], 0.5 - 10 * INCH)
+        # The centre mark sits half a square left of the grid middle.
+        self.assertAlmostEqual(corners[0][0], 0.5 - 9.5 * INCH)
+        self.assertAlmostEqual(corners[2][0], 0.5 + 10.5 * INCH)
+        self.assertAlmostEqual(corners[0][1], 0.1 - 10 * INCH)
         self.assertAlmostEqual(corners[2][1], 0.1 + 10 * INCH)
+        symmetric = ws.Board((0.5, 0.1, 0.2), mark_offset_in=(0, 0))
+        self.assertAlmostEqual(symmetric.corners_world()[0][0], 0.5 - 10 * INCH)
 
     def test_cell_names_and_centres(self):
         b = self.board
@@ -38,18 +43,24 @@ class BoardGeometry(unittest.TestCase):
         for bad in ('U1', 'A21', 'A0', '7C', ''):
             with self.assertRaises(ValueError):
                 b.parse(bad)
-        # K10 / J11 etc. touch the centre: their centres are half a square away.
-        u, v = b.cell_centre_local(10, 10)
-        self.assertAlmostEqual(u, 0.5 * INCH)
+        # The centre mark is on the middle of column J, on the line between rows 10 and 11.
+        u, v = b.cell_centre_local(9, 10)   # J11
+        self.assertAlmostEqual(u, 0.0)
         self.assertAlmostEqual(v, 0.5 * INCH)
+        u, v = b.cell_centre_local(9, 9)    # J10
+        self.assertAlmostEqual(u, 0.0)
+        self.assertAlmostEqual(v, -0.5 * INCH)
         u, v = b.cell_centre_local(0, 0)
-        self.assertAlmostEqual(u, -9.5 * INCH)
+        self.assertAlmostEqual(u, -9.0 * INCH)
+        self.assertAlmostEqual(v, -9.5 * INCH)
         self.assertEqual(b.cell_at_local(u, v), (0, 0))
-        self.assertIsNone(b.cell_at_local(10.01 * INCH, 0))
+        self.assertEqual(b.cell_at_local(0.0, 0.01 * INCH), (9, 10))
+        self.assertIsNone(b.cell_at_local(10.51 * INCH, 0))
+        self.assertIsNone(b.cell_at_local(-9.51 * INCH, 0))
 
     def test_targets_world_with_height(self):
         x, y, z = self.board.cell_target(19, 0, height_mm=2)
-        self.assertAlmostEqual(x, 0.5 + 9.5 * INCH)
+        self.assertAlmostEqual(x, 0.5 + 10.0 * INCH)
         self.assertAlmostEqual(y, 0.1 - 9.5 * INCH)
         self.assertAlmostEqual(z, 0.202)
         self.assertEqual(self.board.centre_target(0), (0.5, 0.1, 0.2))
@@ -80,6 +91,7 @@ class BoardGeometry(unittest.TestCase):
             self.assertEqual(loaded.centre_m, (1.0, 2.0, 3.0))
             self.assertEqual(loaded.yaw_deg, 5.0)
             self.assertEqual(loaded.tool_print, 'abc')
+            self.assertEqual(loaded.mark_offset_in, (-0.5, 0.0))
             self.assertIsNone(ws.load('physical'))
             (Path(folder) / 'workspace_physical.json').write_text('{broken')
             self.assertIsNone(ws.load('physical'))
