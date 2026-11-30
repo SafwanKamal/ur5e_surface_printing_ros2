@@ -24,6 +24,9 @@ DEFAULT_CELL_IN = 1.0
 DEFAULT_MARK_OFFSET_IN = (-0.5, 0.0)
 MAX_HEIGHT_MM = 50.0
 MAX_CLEARANCE_MM = 100.0
+MAX_PLANE_TILT_DEG = 5.0      # a paper on a table; more means a bad touch point
+MIN_PLANE_SPAN_MM = 100.0     # touch points must spread this far in two directions
+MAX_PLANE_RMS_MM = 1.0        # flatness/touch consistency allowed for the fit
 LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
 
@@ -55,6 +58,11 @@ class Board:
     tool_print: str = ''
     note: str = ''
     mark_offset_in: tuple = DEFAULT_MARK_OFFSET_IN
+    # Working plane z = z0 + gx (x - cx) + gy (y - cy) in world metres, (cx, cy) = centre;
+    # None means the board is level at the centre height.
+    plane: tuple = None
+    plane_tool_print: str = ''
+    plane_points: list = field(default_factory=list)
 
     def __post_init__(self):
         centre = tuple(float(v) for v in self.centre_m)
@@ -75,6 +83,14 @@ class Board:
                                        for v in offset):
             raise ValueError('The centre mark offset must be two numbers inside the board (inches)')
         self.mark_offset_in = offset
+        if self.plane is not None:
+            plane = tuple(float(v) for v in self.plane)
+            if len(plane) != 3 or not all(math.isfinite(v) for v in plane):
+                raise ValueError('The working plane must be three finite numbers')
+            if math.degrees(math.atan(math.hypot(plane[0], plane[1]))) > MAX_PLANE_TILT_DEG:
+                raise ValueError(f'The working plane is tilted more than {MAX_PLANE_TILT_DEG:g}°')
+            self.plane = plane
+        self.plane_points = [tuple(float(v) for v in point) for point in self.plane_points]
 
     # ------------------------------------------------------------ dimensions
     @property
@@ -145,15 +161,39 @@ class Board:
         c, s = math.cos(math.radians(self.yaw_deg)), math.sin(math.radians(self.yaw_deg))
         return (c * du - s * dv, s * du + c * dv)
 
-    def cell_target(self, i, j, height_mm=0.0):
-        """World target (m) above the centre of cell (i, j)."""
+    # ------------------------------------------------------- working plane
+    def plane_active(self, tool_print=None):
+        """The measured plane applies only to the needle it was measured with."""
+        return self.plane is not None and (tool_print is None or self.plane_tool_print == tool_print)
+
+    def surface_z(self, x, y, tool_print=None):
+        """Paper height (world m) under (x, y): the measured plane, or the centre height."""
+        if not self.plane_active(tool_print):
+            return self.centre_m[2]
+        gx, gy, z0 = self.plane
+        return z0 + gx * (x - self.centre_m[0]) + gy * (y - self.centre_m[1])
+
+    def plane_summary(self):
+        """Tilt (deg) and the height range over the board corners (mm), or None."""
+        if self.plane is None:
+            return None
+        gx, gy, z0 = self.plane
+        corners = [self.surface_z(x, y) for x, y, _ in self.corners_world()]
+        return {'tilt_deg': math.degrees(math.atan(math.hypot(gx, gy))),
+                'corner_range_mm': (max(corners) - min(corners)) * 1000.0,
+                'centre_offset_mm': (z0 - self.centre_m[2]) * 1000.0}
+
+    def cell_target(self, i, j, height_mm=0.0, tool_print=None):
+        """World target (m) ``height_mm`` above the paper at the centre of cell (i, j)."""
         height_mm = checked(height_mm, 'Height above the board (mm)', 0, MAX_HEIGHT_MM)
         u, v = self.cell_centre_local(i, j)
-        return self.to_world(u, v, height_mm / 1000.0)
+        x, y, _ = self.to_world(u, v)
+        return (x, y, self.surface_z(x, y, tool_print) + height_mm / 1000.0)
 
-    def centre_target(self, height_mm=0.0):
+    def centre_target(self, height_mm=0.0, tool_print=None):
         height_mm = checked(height_mm, 'Height above the board (mm)', 0, MAX_HEIGHT_MM)
-        return self.to_world(0.0, 0.0, height_mm / 1000.0)
+        x, y, _ = self.centre_m
+        return (x, y, self.surface_z(x, y, tool_print) + height_mm / 1000.0)
 
     def on_board(self, x, y, margin_m=1e-6):
         u, v = self.to_local(x, y)
@@ -171,12 +211,15 @@ class Board:
         data = asdict(self)
         data['centre_m'] = list(self.centre_m)
         data['mark_offset_in'] = list(self.mark_offset_in)
+        data['plane'] = None if self.plane is None else list(self.plane)
+        data['plane_points'] = [list(p) for p in self.plane_points]
         data['size_in'] = self.cells * self.cell_in
         return data
 
     @classmethod
     def from_json(cls, data):
-        keys = ('centre_m', 'yaw_deg', 'cells', 'cell_in', 'saved_at', 'tool_print', 'note', 'mark_offset_in')
+        keys = ('centre_m', 'yaw_deg', 'cells', 'cell_in', 'saved_at', 'tool_print', 'note', 'mark_offset_in',
+                'plane', 'plane_tool_print', 'plane_points')
         return cls(**{k: data[k] for k in keys if k in data})
 
 
@@ -188,6 +231,63 @@ def checked(value, name, low, high):
     if not math.isfinite(value) or not low <= value <= high:
         raise ValueError(f'{name} must be between {low:g} and {high:g}')
     return value
+
+
+def fit_plane(points, centre_xy):
+    """Least-squares plane z = z0 + gx (x - cx) + gy (y - cy) through touched points (world m).
+
+    Returns gx, gy, z0, tilt, residuals (mm, signed: point above the plane > 0) and
+    the smaller in-plane spread of the points (mm), which must be large enough to
+    pin the tilt down. Three points fit exactly; four or more also measure flatness.
+    """
+    if len(points) < 3:
+        raise ValueError('Touch at least 3 points (the 4 board corners are best)')
+    cx, cy = centre_xy
+    rows = [(1.0, x - cx, y - cy) for x, y, _ in points]
+    zs = [z for _, _, z in points]
+    ata = [[sum(r[i] * r[j] for r in rows) for j in range(3)] for i in range(3)]
+    atb = [sum(r[i] * z for r, z in zip(rows, zs)) for i in range(3)]
+    # Spread: smallest eigenvalue of the 2x2 xy covariance.
+    n = len(points)
+    mx, my = sum(r[1] for r in rows) / n, sum(r[2] for r in rows) / n
+    sxx = sum((r[1] - mx) ** 2 for r in rows) / n
+    syy = sum((r[2] - my) ** 2 for r in rows) / n
+    sxy = sum((r[1] - mx) * (r[2] - my) for r in rows) / n
+    smallest = (sxx + syy) / 2 - math.sqrt(((sxx - syy) / 2) ** 2 + sxy ** 2)
+    span_mm = 2 * math.sqrt(max(smallest, 0.0)) * 1000.0
+    if span_mm < MIN_PLANE_SPAN_MM:
+        raise ValueError(f'The touch points are too close together or in a line (spread {span_mm:.0f} mm, '
+                         f'need ≥ {MIN_PLANE_SPAN_MM:g} mm). Use points near the corners of the paper.')
+    z0, gx, gy = _solve3(ata, atb)
+    residuals = [(z - (z0 + gx * (x - cx) + gy * (y - cy))) * 1000.0 for x, y, z in points]
+    return {'plane': (gx, gy, z0), 'tilt_deg': math.degrees(math.atan(math.hypot(gx, gy))),
+            'residuals_mm': residuals, 'rms_mm': math.sqrt(sum(r * r for r in residuals) / n),
+            'span_mm': span_mm, 'points': n}
+
+
+def plane_problems(fit):
+    problems = []
+    if fit['tilt_deg'] > MAX_PLANE_TILT_DEG:
+        problems.append(f'The plane is tilted {fit["tilt_deg"]:.2f}° (limit {MAX_PLANE_TILT_DEG:g}°): check the '
+                        'touch points and that the tip really touched the paper each time')
+    if fit['rms_mm'] > MAX_PLANE_RMS_MM:
+        problems.append(f'The points are {fit["rms_mm"]:.2f} mm RMS off a flat plane (limit '
+                        f'{MAX_PLANE_RMS_MM:g} mm): the paper is not flat or a touch was too hard/light')
+    return problems
+
+
+def _solve3(a, b):
+    m = [row[:] + [b[i]] for i, row in enumerate(a)]
+    for col in range(3):
+        pivot = max(range(col, 3), key=lambda r: abs(m[r][col]))
+        if abs(m[pivot][col]) < 1e-15:
+            raise ValueError('The touch points do not define a plane')
+        m[col], m[pivot] = m[pivot], m[col]
+        for r in range(3):
+            if r != col:
+                f = m[r][col] / m[col][col]
+                m[r] = [x - f * y for x, y in zip(m[r], m[col])]
+    return [m[i][3] / m[i][i] for i in range(3)]
 
 
 def yaw_from_points(centre_m, axis_point_m, minimum_mm=20.0):

@@ -35,3 +35,15 @@ The needle tip position (TCP) can be measured instead of taken from CAD and the 
 4. **Apply measured TCP** writes `tcp_xyz` with `calibrated: false` and keeps a backup. Then restart the robot stack, click **Check live TCP** and confirm, as for any needle change.
 
 Touching a single point fixes the tip position only, not the needle direction. For the direction (optional), point the needle straight down, for example checked with a square, and click **Capture needle-vertical pose**. The tab reports the angle to the configured needle axis. Tick **Also apply the measured needle direction** to write `tcp_rpy` as well.
+
+## Working plane (paper elevation)
+Without this step the paper is treated as level, at the height of the saved centre. To measure its real height and tilt:
+1. Set **Height above board** to 5 mm and **Go to square** to a corner of your sheet. On the A4 single sheet the corners are G5, M5, M15 and G15; on the full board, A1, T1, T20 and A20.
+2. Jog **Z −** in 0.5 mm steps until the tip just touches the paper, then click **Capture touch point**.
+3. Repeat for all 4 corners (3 is the minimum; the 4th checks flatness).
+4. The card shows the fitted tilt, the flatness (RMS of the points off the plane, limit 1 mm), and how the plane compares with the saved centre height. Click **Save plane**.
+
+From then on, every square's target height follows the plane, so "Height above board" is measured from the paper at that square.
+- The plane is tied to the needle it was measured with. After a TCP change it is ignored until you measure it again.
+- **Use level plane** goes back to a flat board at the centre height.
+- Measure the plane after the TCP calibration and after saving the centre. Saving the centre again with the same needle keeps the plane.

@@ -112,6 +112,71 @@ class BoardGeometry(unittest.TestCase):
         self.assertAlmostEqual(report['vertical_mm'], 0.5)
 
 
+class WorkingPlane(unittest.TestCase):
+    def tilted(self, board, gx=0.004, gy=-0.002, offset=0.0003, noise=None):
+        z = lambda x, y: board.centre_m[2] + offset + gx * (x - board.centre_m[0]) + gy * (y - board.centre_m[1])
+        points = [(x, y, z(x, y)) for x, y, _ in board.corners_world()]
+        if noise:
+            points = [(x, y, zz + n / 1000) for (x, y, zz), n in zip(points, noise)]
+        return points, z
+
+    def test_exact_fit_through_corners(self):
+        b = ws.Board((0.5, 0.1, 0.2))
+        points, z = self.tilted(b)
+        fit = ws.fit_plane(points, b.centre_m[:2])
+        gx, gy, z0 = fit['plane']
+        self.assertAlmostEqual(gx, 0.004)
+        self.assertAlmostEqual(gy, -0.002)
+        self.assertAlmostEqual(z0, 0.2003)
+        self.assertLess(fit['rms_mm'], 1e-9)
+        self.assertAlmostEqual(fit['tilt_deg'], math.degrees(math.atan(math.hypot(0.004, 0.002))))
+        self.assertEqual(ws.plane_problems(fit), [])
+
+    def test_targets_follow_the_plane_only_for_its_needle(self):
+        b = ws.Board((0.5, 0.1, 0.2), tool_print='needle-A')
+        points, z = self.tilted(b)
+        b.plane = ws.fit_plane(points, b.centre_m[:2])['plane']
+        b.plane_tool_print = 'needle-A'
+        x, y, zt = b.cell_target(0, 0, height_mm=2, tool_print='needle-A')
+        self.assertAlmostEqual(zt, z(x, y) + 0.002)
+        x, y, zt = b.centre_target(0, tool_print='needle-A')
+        self.assertAlmostEqual(zt, 0.2003)
+        # A different needle ignores the plane and falls back to the level centre height.
+        self.assertAlmostEqual(b.cell_target(0, 0, 0, tool_print='needle-B')[2], 0.2)
+        info = b.plane_summary()
+        self.assertGreater(info['corner_range_mm'], 1.0)
+        self.assertAlmostEqual(info['centre_offset_mm'], 0.3)
+
+    def test_flatness_and_quality(self):
+        b = ws.Board((0.5, 0.1, 0.2))
+        points, _ = self.tilted(b, noise=[0.3, -0.3, 0.3, -0.3])
+        fit = ws.fit_plane(points, b.centre_m[:2])
+        self.assertAlmostEqual(fit['rms_mm'], 0.3, places=6)  # a saddle of +/-0.3 mm
+        self.assertEqual(ws.plane_problems(fit), [])
+        bumpy, _ = self.tilted(b, noise=[3, -3, 3, -3])
+        self.assertTrue(any('not flat' in p for p in ws.plane_problems(ws.fit_plane(bumpy, b.centre_m[:2]))))
+        steep, _ = self.tilted(b, gx=0.2)
+        self.assertTrue(any('tilted' in p for p in ws.plane_problems(ws.fit_plane(steep, b.centre_m[:2]))))
+        with self.assertRaises(ValueError):
+            ws.fit_plane(points[:2], b.centre_m[:2])
+        with self.assertRaises(ValueError):  # all in a line
+            ws.fit_plane([(0.4 + k * 0.1, 0.1, 0.2) for k in range(4)], b.centre_m[:2])
+        with self.assertRaises(ValueError):  # too close together
+            ws.fit_plane([(0.5, 0.1, 0.2), (0.53, 0.1, 0.2), (0.5, 0.13, 0.2)], b.centre_m[:2])
+
+    def test_plane_persists(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(ws, 'store_dir', lambda: Path(folder)):
+            b = ws.Board((0.5, 0.1, 0.2), plane=(0.001, 0.0, 0.2005), plane_tool_print='t',
+                         plane_points=[(0.3, 0.0, 0.2), (0.7, 0.0, 0.2), (0.5, 0.3, 0.2)])
+            ws.save(b, 'mock')
+            loaded = ws.load('mock')
+            self.assertEqual(loaded.plane, (0.001, 0.0, 0.2005))
+            self.assertEqual(loaded.plane_tool_print, 't')
+            self.assertEqual(len(loaded.plane_points), 3)
+        with self.assertRaises(ValueError):
+            ws.Board((0, 0, 0), plane=(0.5, 0, 0))  # 26 degrees
+
+
 class MovePaths(unittest.TestCase):
     def test_goto_lifts_travels_and_descends(self):
         start = (0.5, 0.1, 0.25)

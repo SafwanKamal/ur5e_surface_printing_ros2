@@ -65,6 +65,22 @@ class CalibrationTab:
         ttk.Label(right, textvariable=self.progress, justify='left', wraplength=520).grid(
             row=right.grid_size()[1], column=0, columnspan=3, sticky='w', pady=(4, 0))
 
+        plane = app.card(page, 'Working plane (paper elevation)',
+                         'Touch the paper with the calibrated tip near its corners (4 points; 3 is the minimum) '
+                         'and capture each. Easy way: Height 5 mm, Go to a corner square, jog Z− in 0.5 mm steps '
+                         'until the tip just touches, then Capture touch point. The fitted plane sets the height '
+                         'of every square, so moves follow a paper that is not perfectly level.')
+        self.plane_points = []
+        self.plane_fit = None
+        self.plane_text = tk.StringVar(value='')
+        self.plane_label = ttk.Label(plane, textvariable=self.plane_text, justify='left', wraplength=1000)
+        self.plane_label.grid(row=plane.grid_size()[1], column=0, columnspan=3, sticky='w')
+        buttons = app.buttons(plane, [('Capture touch point', self.capture_plane_point),
+                                      ('Remove last point', self.remove_plane_point),
+                                      ('Save plane', self.save_plane), ('Use level plane', self.clear_plane)],
+                              primary=('Capture touch point',))
+        self.save_plane_button = buttons[2]
+
         mid = app.columns(page)
         board_card = app.card(mid, 'Board (click a square to send the tip to its centre)', column=0,
                               padx=(0, 8))
@@ -114,6 +130,7 @@ class CalibrationTab:
 
     def load(self):
         self.board = ws.load(self.mode())
+        self.plane_points = []
         self.history.clear()
         self.selected = None
         self.refresh()
@@ -145,6 +162,7 @@ class CalibrationTab:
             else:
                 self.centre_label.configure(style='Ready.TLabel')
             self.centre_text.set(text)
+        self.refresh_plane()
         physical = self.mode() == 'physical'
         if physical:
             self.ask_each.set(True)
@@ -167,10 +185,11 @@ class CalibrationTab:
             self.tcp, self.tcp_time = tuple(found), time.time()
             text = 'Live tip (world, m): ' + '  '.join(f'{a} {v:.4f}' for a, v in zip('xyz', self.tcp))
             if self.board:
-                u, v, w = self.board.to_local(*self.tcp)
+                u, v, _ = self.board.to_local(*self.tcp)
+                w = self.tcp[2] - self.board.surface_z(self.tcp[0], self.tcp[1], self.current_tool())
                 cell = self.board.cell_at_local(u, v)
                 text += (f'\nOn the board: {u * 1000:+.1f} mm, {v * 1000:+.1f} mm from the centre, '
-                         f'{w * 1000:+.1f} mm above it' + (f' (square {self.board.name(*cell)})' if cell else
+                         f'{w * 1000:+.1f} mm above the paper' + (f' (square {self.board.name(*cell)})' if cell else
                                                            ' (off the board)'))
             self.tcp_text.set(text)
             self.draw()
@@ -191,7 +210,14 @@ class CalibrationTab:
                     'Arrival marks are cleared and the board rotation is kept.', default='no'):
                 return
             yaw = self.board.yaw_deg if self.board else 0.0
-            self.board = ws.Board(position, yaw_deg=yaw, tool_print=geometry_print(self.app.get('workspace')))
+            old = self.board
+            tool = self.current_tool()
+            self.board = ws.Board(position, yaw_deg=yaw, tool_print=tool)
+            if old is not None and old.plane_active(tool):
+                # Same needle: keep the measured plane, re-expressed about the new centre.
+                gx, gy, _ = old.plane
+                self.board.plane = (gx, gy, old.surface_z(position[0], position[1]))
+                self.board.plane_tool_print, self.board.plane_points = old.plane_tool_print, old.plane_points
             target = ws.save(self.board, self.mode())
             self.history.clear()
             self.app.log('Calibration', f'Workspace centre saved: {[round(v, 4) for v in position]} m ({target})',
@@ -233,6 +259,97 @@ class CalibrationTab:
         self.history.clear()
         self.refresh()
 
+    # --------------------------------------------------------- working plane
+    def current_tool(self):
+        return geometry_print(self.app.get('workspace'))
+
+    def refresh_plane(self):
+        b = self.board
+        lines, style = [], 'TLabel'
+        if b is None:
+            lines.append('Save a centre first.')
+        elif b.plane is None:
+            lines.append('Plane: level at the centre height (not measured).')
+        elif not b.plane_active(self.current_tool()):
+            lines.append('Saved plane IGNORED: it was measured with a different needle. Measure it again.')
+            style = 'Lock.TLabel'
+        else:
+            info = b.plane_summary()
+            lines.append(f'Plane in use ({len(b.plane_points)} points): tilt {info["tilt_deg"]:.3f}°, '
+                         f'paper height varies {info["corner_range_mm"]:.2f} mm between the corners of the full board, '
+                         f'{info["centre_offset_mm"]:+.2f} mm at the centre vs the saved centre.')
+            style = 'Ready.TLabel'
+        self.plane_fit = None
+        if self.plane_points:
+            lines.append(f'New touch points: {len(self.plane_points)} — ' + '; '.join(
+                f'({x:.4f}, {y:.4f}, {z:.4f})' for x, y, z in self.plane_points))
+            if b is not None and len(self.plane_points) >= 3:
+                try:
+                    fit = ws.fit_plane(self.plane_points, b.centre_m[:2])
+                    problems = ws.plane_problems(fit)
+                    lines.append(f'Fit: tilt {fit["tilt_deg"]:.3f}°, ' + (
+                        f'flatness {fit["rms_mm"]:.3f} mm RMS (worst {max(abs(r) for r in fit["residuals_mm"]):.3f} mm), '
+                        if fit['points'] > 3 else 'exact through 3 points (add a 4th to check flatness), ') +
+                        f'{(fit["plane"][2] - b.centre_m[2]) * 1000:+.2f} mm at the centre vs the saved centre.')
+                    lines.extend('• ' + p for p in problems)
+                    if not problems:
+                        self.plane_fit = fit
+                except ValueError as exc:
+                    lines.append(str(exc))
+        self.plane_text.set('\n'.join(lines))
+        self.plane_label.configure(style=style)
+        self.save_plane_button.configure(state='normal' if self.plane_fit else 'disabled')
+
+    def capture_plane_point(self):
+        self.idle_check()
+        self.require_board()
+
+        def add(position):
+            if any(math.dist(position[:2], q[:2]) < 0.02 for q in self.plane_points):
+                self.app.log('Calibration', 'Point not added: within 20 mm of an earlier touch point', tag='warn')
+                return
+            self.plane_points.append(tuple(position))
+            self.app.log('Calibration', f'Touch point {len(self.plane_points)}: {[round(v, 4) for v in position]} m',
+                         tag='ok')
+            self.refresh_plane()
+        self.read_tcp(add)
+
+    def remove_plane_point(self):
+        if not self.plane_points:
+            raise ValueError('No touch points captured')
+        self.plane_points.pop()
+        self.refresh_plane()
+
+    def save_plane(self):
+        if self.plane_fit is None:
+            raise ValueError('Capture at least 3 well-spread touch points first')
+        fit = self.plane_fit
+        if not messagebox.askyesno('Use this working plane?',
+                                   f'Tilt {fit["tilt_deg"]:.3f}°, from {fit["points"]} points. Every square\'s '
+                                   'height will follow this plane.', default='yes'):
+            return
+        self.board.plane = fit['plane']
+        self.board.plane_tool_print = self.current_tool()
+        self.board.plane_points = list(self.plane_points)
+        ws.save(self.board, self.mode())
+        self.plane_points.clear()
+        self.history.clear()
+        self.app.log('Calibration', f'Working plane saved: tilt {fit["tilt_deg"]:.3f}°, '
+                     f'{fit["rms_mm"]:.3f} mm RMS', tag='ok')
+        self.refresh()
+
+    def clear_plane(self):
+        if self.board is None or self.board.plane is None:
+            self.plane_points.clear()
+            self.refresh_plane()
+            return
+        if not messagebox.askyesno('Use a level plane?', 'Forget the measured plane and treat the paper as level '
+                                   'at the saved centre height?', default='no'):
+            return
+        self.board.plane, self.board.plane_points, self.board.plane_tool_print = None, [], ''
+        ws.save(self.board, self.mode())
+        self.refresh()
+
     # ----------------------------------------------------------------- moves
     def idle_check(self):
         if self.pending is not None:
@@ -272,7 +389,7 @@ class CalibrationTab:
     def go_cell(self, i, j):
         self.require_board()
         height, clearance, speed = self.numbers()
-        target = self.board.cell_target(i, j, height)
+        target = self.board.cell_target(i, j, height, self.current_tool())
         self.selected = (i, j)
         self.draw()
         self.start('square ' + self.board.name(i, j), ws.move_spec(target, clearance), target, speed, (i, j))
@@ -280,7 +397,7 @@ class CalibrationTab:
     def go_centre(self):
         self.require_board()
         height, clearance, speed = self.numbers()
-        target = self.board.centre_target(height)
+        target = self.board.centre_target(height, self.current_tool())
         self.start('the centre point', ws.move_spec(target, clearance), target, speed, 'centre')
 
     def jog(self, sx, sy, sz):
