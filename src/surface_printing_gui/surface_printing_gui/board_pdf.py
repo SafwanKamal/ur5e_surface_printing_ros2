@@ -10,6 +10,10 @@ Layouts:
                whole number of squares so the pages butt together on grid lines.
   single       one sheet (board + 1 in margin) for a plotter / large-format printer.
 
+  a4-max /     the largest centred window of the same board that fits ONE sheet with
+  letter-max   whole squares (A4: 7 x 11 squares = 7 x 11 in, columns G-M, rows 5-15).
+               Labels match the full board, so the GUI squares line up.
+
 Print at 100 % ("Actual size"); never "Fit to page". Every page carries a 5-inch
 scale bar to check this.
 """
@@ -19,8 +23,9 @@ from pathlib import Path
 
 PT = 72.0  # points per inch
 PAGES = {'letter': (8.5, 11.0), 'a4': (210 / 25.4, 297 / 25.4)}
-LAYOUTS = ('letter', 'a4', 'single')
+LAYOUTS = ('letter', 'a4', 'single', 'a4-max', 'letter-max')
 MIN_MARGIN_IN = 0.45  # keeps content clear of typical printer no-print borders
+TIGHT_MARGIN_IN = 0.17  # *-max layouts: the smallest border most office printers can print to
 LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 
 _W = {'F1': [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
@@ -128,6 +133,15 @@ def tiling(layout, cells, cell_in):
     if layout == 'single':
         size = cells * cell_in + 2.0
         return (size, size), [cells], [cells]
+    if layout.endswith('-max'):
+        width, height = PAGES.get(layout[:-4], (None, None))
+        if width is None:
+            raise ValueError(f'Layout must be one of {", ".join(LAYOUTS)}')
+        cols = min(cells, int((width - 2 * TIGHT_MARGIN_IN) // cell_in))
+        rows = min(cells, int((height - 2 * TIGHT_MARGIN_IN) // cell_in))
+        if cols < 1 or rows < 1:
+            raise ValueError('The page is too small for one square')
+        return (width, height), [cols], [rows]
     if layout not in PAGES:
         raise ValueError(f'Layout must be one of {", ".join(LAYOUTS)}')
     width, height = PAGES[layout]
@@ -233,7 +247,50 @@ def mini_map(c, x, y, cols, rows, here, box=7.0):
     c.gray(0)
 
 
+def window(cells, count):
+    """First index of ``count`` squares kept as close to the board centre as possible."""
+    return (cells - count) // 2
+
+
+def build_window(layout, cells, cell_in, title):
+    """One sheet: the largest whole-square window of the board around its centre."""
+    (page_w, page_h), (ncols,), (nrows,) = tiling(layout, cells, cell_in)
+    cell = cell_in * PT
+    pw, ph = page_w * PT, page_h * PT
+    i0, j0 = window(cells, ncols), window(cells, nrows)
+    tw, th = ncols * cell, nrows * cell
+    ox, oy = (pw - tw) / 2, (ph - th) / 2
+    board_c = Canvas()
+    draw_board(board_c, cells, cell)
+    c = Canvas()
+    c.push()
+    c.clip(ox, oy, tw, th)
+    c.translate(ox - i0 * cell, oy - j0 * cell)
+    c.ops.extend(board_c.ops)
+    c.pop()
+    side, vertical = ox, oy  # free border widths (pt)
+    c.gray(0)
+    if vertical >= 10:
+        for k in range(ncols):
+            c.text(ox + (k + 0.5) * cell, oy - 8.5, column_label(i0 + k), 7, 'F2', 'center')
+    if side >= 12:
+        for k in range(nrows):
+            c.text(ox - 3, oy + (k + 0.5) * cell - 2.5, str(j0 + k + 1), 7, 'F2', 'right')
+    c.width(1.2)
+    c.gray(0, stroke=True)
+    c.rect(ox, oy, tw, th)
+    span = (f'columns {column_label(i0)}-{column_label(i0 + ncols - 1)}, rows {j0 + 1}-{j0 + nrows} '
+            f'of the {cells} x {cells} board ({ncols} x {nrows} squares of {cell_in:g} in)')
+    if vertical >= 9:
+        c.text(ox, oy + th + max(2.0, vertical - 9), f'{title}: {span}. Print at 100 % (Actual size).', 6, 'F2')
+    if side >= 30 and th >= 5 * PT:
+        scale_bar(c, ox + tw + 5, oy + (th - 5 * PT) / 2, vertical=True)
+    return [((pw, ph), c.data())]
+
+
 def build_pages(layout='letter', cells=20, cell_in=1.0, title='Workspace calibration board'):
+    if layout.endswith('-max'):
+        return build_window(layout, cells, cell_in, title)
     (page_w, page_h), cols, rows = tiling(layout, cells, cell_in)
     cell = cell_in * PT
     pw, ph = page_w * PT, page_h * PT

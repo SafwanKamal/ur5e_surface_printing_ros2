@@ -205,6 +205,21 @@ class PrintableBoard(unittest.TestCase):
                         covered.add((i, j))
         self.assertEqual(len(covered), 400)
 
+    def test_single_sheet_maximum_windows(self):
+        self.assertEqual(board_pdf.tiling('a4-max', 20, 1.0)[1:], ([7], [11]))
+        self.assertEqual(board_pdf.tiling('letter-max', 20, 1.0)[1:], ([8], [10]))
+        self.assertEqual(board_pdf.window(20, 7), 6)    # columns G-M
+        self.assertEqual(board_pdf.window(20, 11), 4)   # rows 5-15
+        with tempfile.TemporaryDirectory() as folder:
+            path, count = board_pdf.write_pdf(Path(folder) / 'a4.pdf', 'a4-max')
+            self.assertEqual(count, 1)
+            text = page_streams(path.read_bytes())[0]
+            # Window clip is exactly 7 x 11 in, centred on the A4 sheet.
+            self.assertIn('re W n', text)
+            self.assertIn(' 504.000 792.000 re W n', text)
+            self.assertIn('(G5) Tj', text)
+            self.assertIn('(M15) Tj', text)
+
     def test_layout_validation(self):
         with self.assertRaises(ValueError):
             board_pdf.tiling('tabloid', 20, 1.0)
