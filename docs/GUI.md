@@ -140,7 +140,7 @@ gate. It never enables pump launch or extrusion.
    is off and adds a 3 s stop reserve. With the default automatic duration
    budget the console sends plan + 8 s. With a manual budget it names the
    minimum before Check and offers **Apply suggested budgets and re-plan**.
-   Flow/volume budgets apply only when the pulse rate is 0 (legacy flow).
+   Use whole pulse frequencies from 1 to 5000 Hz. A zero pulse budget removes the count cap.
    Shape dimensions and orientation are edited in the main window's Path
    designer (**Edit dimensions / orientation…**).
 5. Click **2. Plan + RViz preview** and review the complete arm/tool trajectory in
@@ -161,8 +161,8 @@ the trace is a sampled projection, not a full robot collision visualizer.
 If the rehearsal button stays disabled, read **REHEARSAL LOCKED** above the
 plots. It lists the missing successful plan/check, review/isolation checkbox,
 session mismatch, an expired plan or a specific live-feedback problem. A check process returning
-an error does not unlock motion. Inspect its output below for time/volume,
-scene, start-state or model failures. Changing flow/time/volume budgets invalidates
+an error does not unlock motion. Inspect its output below for time/pulse,
+scene, start-state or model failures. Changing time/pulse budgets invalidates
 the prior job: plan and check again after changing them. **LIVE** feedback must
 also remain fresh; ticking the review checkbox alone does not unlock rehearsal.
 
@@ -233,7 +233,7 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    even partway through a cycle. Use [V5 firmware](SYRINGE_FIRMWARE.md).
 5. **Syringe:** send a small finite dispense/retract action after verifying stroke,
    direction and a clear nozzle. Pump launch/motion is disabled in mock mode.
-   **Dispense / retract** uses signed mL and ramped motion. Negative volume retracts.
+   **Dispense / retract** uses signed motor steps and Hz. With the lab wiring, negative steps push and positive steps retract. Verify direction unloaded.
    **Push / retract cycles** uses A push steps, B retract steps, a repeat count and
    one fixed pulse rate for both legs. Review the preview before confirming.
    [V4 or V5 firmware and rebuild instructions](SYRINGE_FIRMWARE.md) are required for cycles.
@@ -248,7 +248,7 @@ It does not insert a C++ OMPL approach or automatic retreat. Completed execution
 consumes the UI plan gate; return safely to the start, then plan/check again.
 Changing files externally also changes their fingerprints and relocks execution.
 The underlying executor independently checks plan age, model, current start,
-scene, speed, mode/controller, feedback and time/volume bounds.
+scene, speed, mode/controller, feedback and time/pulse bounds.
 
 ### Tool tab: change the needle/TCP and confirm it
 

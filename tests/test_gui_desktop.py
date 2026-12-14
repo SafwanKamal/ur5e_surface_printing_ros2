@@ -23,11 +23,11 @@ class DesktopSmoke(unittest.TestCase):
             app = PrintingApp(root, folder, folder)
             app.notebook.select(4)
             root.update()
-            self.assertTrue(app.entries['pump_volume'].winfo_ismapped())
+            self.assertTrue(app.entries['pump_steps'].winfo_ismapped())
             app.variables['pump_mode'].set('Push / retract cycles')
             app.variables['cycle_n'].set('3')
             root.update()
-            self.assertFalse(app.entries['pump_volume'].winfo_ismapped())
+            self.assertFalse(app.entries['pump_steps'].winfo_ismapped())
             self.assertTrue(app.entries['cycle_a'].winfo_ismapped())
             self.assertIn('Net +15', app.pump_summary.get())
             self.assertIn('to +20', app.pump_summary.get())
@@ -44,7 +44,7 @@ class DesktopSmoke(unittest.TestCase):
                 app.variables['pump_mode'].set('Dispense / retract')
                 app.pump_confirmed.set(True)
                 app.dispense_pump()
-                self.assertIn('/syringe/dispense_volume', run.call_args.args[1])
+                self.assertIn('/syringe/move_plunger', run.call_args.args[1])
 
             app.notebook.select(3)
             plan = Path(folder)/'planned.yaml'
@@ -56,7 +56,7 @@ class DesktopSmoke(unittest.TestCase):
             app.variables['step_rate_hz'].set('175')
             root.update()
             self.assertTrue(app.entries['print_a'].winfo_ismapped())
-            self.assertFalse(app.entries['flow'].winfo_ismapped())
+            self.assertFalse({'flow', 'volume', 'pump_volume', 'pump_flow'} & app.entries.keys())
             argv = app.execution_args(False)
             self.assertIn('cycle_push_steps:=7', argv)
             self.assertIn('cycle_retract_steps:=2', argv)
@@ -65,6 +65,9 @@ class DesktopSmoke(unittest.TestCase):
             with self.assertRaises(ValueError):
                 app.execution_args(False)
             app.variables['print_pattern'].set('Continuous')
+            with self.assertRaises(ValueError):
+                app.execution_args(False)
+            app.variables['step_rate_hz'].set('200')
             self.assertFalse(any('cycle_' in arg for arg in app.execution_args(False)))
 
     def test_tabs_plan_gate_changed_file_and_original_domain_stop(self):

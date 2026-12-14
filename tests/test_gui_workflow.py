@@ -24,34 +24,43 @@ class GUIWorkflow(unittest.TestCase):
 
     def test_default_mock_cannot_extrude_or_dispense(self):
         with self.assertRaises(ValueError):
-            execution(self.mock, self.plan, True, True, True, 1, 60, 1)
+            execution(self.mock, self.plan, True, True, True, 60)
         with self.assertRaises(ValueError):
-            dispense(self.mock, 0.1, 1, True)
-        argv = execution(self.mock, self.plan, True, False, False, 1, 60, 1)
+            dispense(self.mock, -10, 200, True)
+        argv = execution(self.mock, self.plan, True, False, False, 60)
         self.assertIn('simulation:=true', argv)
         self.assertIn('extrude:=false', argv)
         self.assertIn('hardware_confirmed:=false', argv)
 
     def test_physical_confirmation_and_budget_limits(self):
         with self.assertRaises(ValueError):
-            execution(self.physical, self.plan, True, False, False, 1, 60, 1)
+            execution(self.physical, self.plan, True, False, False, 60)
         # Long runs are allowed up to one hour; above that is refused.
-        for flow, seconds, volume in [(1, 3601, 1), (6, 60, 1), (1, 60, 6), ('nan', 60, 1)]:
+        for seconds in (3601, 0, 'nan'):
             with self.assertRaises(ValueError):
-                execution(self.physical, self.plan, True, True, True, flow, seconds, volume)
+                execution(self.physical, self.plan, True, True, True, seconds)
         with self.assertRaises(ValueError):
-            dispense(self.physical, 0.1, 1, False)
+            dispense(self.physical, -10, 200, False)
+
+    def test_manual_pulse_units(self):
+        for steps in (-10, 10):
+            args = dispense(self.physical, steps, 175, True)
+            self.assertIn('/syringe/move_plunger', args)
+            self.assertIn(f'{{steps: {steps}, step_rate_hz: 175.0}}', args)
+        for steps, hz in [(0, 200), (10, 0), (10, 0.5), (1000, 1), (1.5, 100)]:
+            with self.assertRaises(ValueError):
+                dispense(self.physical, steps, hz, True)
 
     def test_frequency_route_ignores_uncalibrated_flow(self):
         argv = execution(self.physical, self.plan, True, True, True,
-                         'unused', 60, 'unused', 200, 3000)
+                         60, 200, 3000)
         self.assertIn('step_rate_hz:=200.0', argv)
         self.assertIn('max_pulses:=3000', argv)
         self.assertFalse(any('flow_ml_per_min' in a for a in argv))
-        for rate in (-1, 200.5, 5001):
+        for rate in (0, -1, 200.5, 5001):
             with self.assertRaises(ValueError):
                 execution(self.physical, self.plan, True, True, True,
-                          1, 60, 1, rate)
+                          60, rate)
 
     def test_tube_has_explicit_mode_and_rejects_impossible_sizing(self):
         args = (self.mock, 'tube', 10, 'xy', -1, self.root/'tube.csv', 1, 0.5, 0.25)

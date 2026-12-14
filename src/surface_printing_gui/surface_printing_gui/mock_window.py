@@ -74,7 +74,6 @@ class MockWindow:
         form = ttk.Frame(controls)
         form.pack(fill='x')
         form.columnconfigure(1, weight=1)
-        self.budget_entries = {}
         ttk.Label(form, text='Shape').grid(row=0, column=0, sticky='w', pady=2)
         ttk.Combobox(form, textvariable=app.variables['shape'], values=tuple(app.designer.pb.SHAPES),
                      state='readonly', width=11).grid(row=0, column=1, sticky='ew', padx=(8, 0), pady=2)
@@ -85,14 +84,13 @@ class MockWindow:
                    command=self.edit_design).grid(row=2, column=0, columnspan=2, sticky='w', pady=(0, 6))
         for key, label in [('line', 'Line ID'), ('speed', 'Max TCP speed (mm/s)'),
                            ('duration', 'Duration budget (s)'),
-                           ('step_rate_hz', 'Pulse rate (Hz; 0 = legacy)'),
-                           ('flow', 'Legacy flow (mL/min)'), ('volume', 'Legacy volume (mL)')]:
+                           ('step_rate_hz', 'Pulse rate (Hz)')]:
             row = form.grid_size()[1]
             ttk.Label(form, text=label).grid(row=row, column=0, sticky='w', pady=2)
             widget = ttk.Entry(form, textvariable=app.variables[key], width=11)
             widget.grid(row=row, column=1, sticky='ew', padx=(8, 0), pady=2)
-            if key in ('flow', 'volume', 'duration'):
-                self.budget_entries[key] = widget
+            if key == 'duration':
+                self.duration_entry = widget
         ttk.Label(controls, text='Shape dimensions, orientation and file locations are on the main '
                   'Path / Plan tabs. The duration budget is sized from the plan unless that option is off.',
                   style='Note.TLabel', wraplength=330, justify='left').pack(anchor='w', pady=6)
@@ -267,11 +265,8 @@ class MockWindow:
                 pass
 
     def refresh(self):
-        legacy = self.app.get('step_rate_hz').strip() in ('0', '0.0')
         auto = self.app.get('duration_auto') == '1'
-        for key, widget in self.budget_entries.items():
-            enabled = (not auto) if key == 'duration' else legacy
-            widget.configure(state='normal' if enabled else 'disabled')
+        self.duration_entry.configure(state='disabled' if auto else 'normal')
         self.design.set(self.app.designer.summary())
         same = self.same_session()
         if not same:

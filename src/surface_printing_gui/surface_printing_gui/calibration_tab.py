@@ -495,7 +495,7 @@ class CalibrationTab:
     def execution(self, execute):
         p = self.pending
         return execution(p['session'], p['plan'], execute, False, execute and not p['session'].simulation,
-                         0.001, p['budget'], 5.0)
+                         p['budget'])
 
     def checked(self, code):
         if self.pending is None:

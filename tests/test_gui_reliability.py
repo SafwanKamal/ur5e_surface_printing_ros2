@@ -81,33 +81,32 @@ class Budgets(unittest.TestCase):
 
     def test_executor_stop_reserve_is_mirrored(self):
         # The nominal 10 mm tube plans to ~63.7 s; the old default 60 s budget fails.
-        problems, fix = budget_problems(63.66, 60, 200, 0, 1, 1)
+        problems, fix = budget_problems(63.66, 60, 200, 0)
         self.assertTrue(problems)
         self.assertEqual(fix, {'duration': '68'})
-        self.assertEqual(budget_problems(63.66, 68, 200, 0, 1, 1), ([], {}))
+        self.assertEqual(budget_problems(63.66, 68, 200, 0), ([], {}))
         # A 65 s budget passes the check-only step but fails at execution (+3 s).
-        self.assertTrue(budget_problems(63.66, 65, 200, 0, 1, 1)[0])
+        self.assertTrue(budget_problems(63.66, 65, 200, 0)[0])
 
-    def test_pulse_and_legacy_volume_budgets(self):
-        problems, fix = budget_problems(10, 60, 200, 2000, 1, 1)
+    def test_pulse_budgets_and_zero_rate(self):
+        problems, fix = budget_problems(10, 60, 200, 2000)
         self.assertTrue(problems)
         self.assertGreaterEqual(int(fix['max_pulses']), 2600)
-        self.assertFalse(budget_problems(10, 60, 200, 0, 1, 1)[0])
-        problems, fix = budget_problems(63.66, 100, 0, 0, 1, 1)
-        self.assertTrue(problems)
-        self.assertGreaterEqual(float(fix['volume']), 66.66 / 60)
+        self.assertFalse(budget_problems(10, 60, 200, 0)[0])
+        with self.assertRaises(ValueError):
+            budget_problems(63.66, 100, 0, 0)
 
     def test_duration_limit_and_start_tolerance(self):
-        argv = execution(self.mock, self.plan, False, False, False, 1, MAX_DURATION_SEC, 1, 200, 0, 0.005)
+        argv = execution(self.mock, self.plan, False, False, False, MAX_DURATION_SEC, 200, 0, 0.005)
         p = params(argv)
         self.assertEqual(p['max_duration_sec'], '3600.0')
         self.assertEqual(p['max_plan_age_sec'], '1200.0')
         self.assertEqual(p['start_tolerance_rad'], '0.005')
         self.assertNotIn('start_tolerance_rad', params(execution(self.mock, self.plan, False, False, False,
-                                                                 1, 60, 1, 200, 0)))
+                                                                 60, 200, 0)))
         for bad in (0, 0.05, 'x'):
             with self.assertRaises(ValueError):
-                execution(self.mock, self.plan, False, False, False, 1, 60, 1, 200, 0, bad)
+                execution(self.mock, self.plan, False, False, False, 60, 200, 0, bad)
 
 
 class PlanInfoAndFailures(unittest.TestCase):

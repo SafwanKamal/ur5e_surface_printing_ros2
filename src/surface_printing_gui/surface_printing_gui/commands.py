@@ -214,20 +214,16 @@ STOP_RESERVE_SEC = 3.0  # The executor adds this to the plan before checking bud
 PLAN_MAX_AGE_SEC = 1200  # Passed to the executor as max_plan_age_sec (20 minutes).
 
 
-def execution(session, trajectory, execute, extrude, confirmed, flow, seconds, volume,
-              step_rate_hz=0, max_pulses=0, start_tolerance=None, cycle=None):
+def execution(session, trajectory, execute, extrude, confirmed, seconds,
+              step_rate_hz=200, max_pulses=0, start_tolerance=None, cycle=None):
     if extrude and session.simulation:
         raise ValueError('Mock mode forbids extrusion')
     if execute and not session.simulation and not confirmed:
         raise ValueError('Physical motion requires the hardware checklist acknowledgement')
-    rate = integer(step_rate_hz, 'Target pulse frequency', 0, 5000)
-    settings = (dict(step_rate_hz=float(rate), extrusion_direction=-1,
-                     max_pulses=integer(max_pulses, 'Pulse budget', 0, 2147483647)) if rate else
-                dict(step_rate_hz=0.0, flow_ml_per_min=number(flow, 'Flow', 0.001, 5),
-                     max_volume_ml=number(volume, 'Volume budget', 0.001, 5)))
+    rate = integer(step_rate_hz, 'Target pulse frequency', 1, 5000)
+    settings = dict(step_rate_hz=float(rate), extrusion_direction=-1,
+                    max_pulses=integer(max_pulses, 'Pulse budget', 0, 2147483647))
     if cycle is not None:
-        if not rate:
-            raise ValueError('Cyclic extrusion requires a positive pulse frequency')
         settings.update(cycle_push_steps=integer(cycle[0], 'Push A', 1, 500000),
                         cycle_retract_steps=integer(cycle[1], 'Retract B', 1, 500000))
     if start_tolerance not in (None, ''):
@@ -240,7 +236,7 @@ def execution(session, trajectory, execute, extrude, confirmed, flow, seconds, v
                    max_plan_age_sec=float(PLAN_MAX_AGE_SEC), **settings)
 
 
-def budget_problems(plan_seconds, seconds, step_rate_hz, max_pulses, flow, volume):
+def budget_problems(plan_seconds, seconds, step_rate_hz, max_pulses):
     """Mirror the executor's execution-time budget test (plan + stop reserve).
 
     Returns (problems, suggestion) where suggestion maps GUI field keys to
@@ -254,23 +250,13 @@ def budget_problems(plan_seconds, seconds, step_rate_hz, max_pulses, flow, volum
         problems.append(f'Duration budget {seconds:g} s is below the planned {plan_seconds:.1f} s '
                         f'+ {STOP_RESERVE_SEC:g} s stop reserve; use at least {value} s')
         suggestion['duration'] = str(value)
-    rate = integer(step_rate_hz, 'Target pulse frequency', 0, 5000)
-    if rate:
-        pulses = integer(max_pulses, 'Pulse budget', 0, 2147483647)
-        if pulses and math.ceil(need * rate) > pulses:
-            value = math.ceil((need + 1) * rate)
-            problems.append(f'Pulse budget {pulses} is below {math.ceil(need*rate)} pulses at {rate} Hz; '
-                            f'use at least {value} or 0 (no count cap)')
-            suggestion['max_pulses'] = str(value)
-    else:
-        flow = number(flow, 'Flow', 0.001, 5)
-        volume = number(volume, 'Volume budget', 0.001, 5)
-        if flow * need / 60 > volume:
-            value = math.ceil(flow * (need + 1) / 60 * 1000) / 1000
-            problems.append(f'Volume budget {volume:g} mL is below {flow*need/60:.3f} mL at {flow:g} mL/min; '
-                            f'use at least {value:g} mL')
-            if value <= 5:
-                suggestion['volume'] = f'{value:g}'
+    rate = integer(step_rate_hz, 'Target pulse frequency', 1, 5000)
+    pulses = integer(max_pulses, 'Pulse budget', 0, 2147483647)
+    if pulses and math.ceil(need * rate) > pulses:
+        value = math.ceil((need + 1) * rate)
+        problems.append(f'Pulse budget {pulses} is below {math.ceil(need*rate)} pulses at {rate} Hz; '
+                        f'use at least {value} or 0 (no count cap)')
+        suggestion['max_pulses'] = str(value)
     return problems, suggestion
 
 
@@ -343,7 +329,7 @@ def action_outcome(name, lines):
         if 'Goal was rejected' in text:
             if name == 'Pump cycles':
                 return 'cycle goal REJECTED — check V4 firmware, rate, controller status and 100 s limit'
-            return 'pump goal was REJECTED (busy, faulted, or outside the 100 s / volume limits)'
+            return 'pump goal was REJECTED (busy, faulted, or outside the 100 s / pulse limits)'
         if 'Action server is not available' in text:
             return 'pump action server is not available (is the syringe controller running?)'
         status = re.findall(r'Goal finished with status: (\w+)', text)
@@ -372,18 +358,20 @@ def convert(source, output, xyz, rpy):
             '--rpy-deg', *[str(number(v, 'Object rotation')) for v in rpy]]
 
 
-def dispense(session, volume, flow, acknowledged):
+def dispense(session, steps, hz, acknowledged):
     if session.simulation:
         raise ValueError('Pump motion is disabled in mock mode')
     if not acknowledged:
         raise ValueError('Acknowledge direction, free travel and clear nozzle before pump motion')
-    volume = number(volume, 'Dispense volume', -5, 5)
-    if volume == 0:
-        raise ValueError('Dispense volume cannot be zero')
-    flow = number(flow, 'Dispense flow', 0.001, 5)
-    return ['ros2', 'action', 'send_goal', '/syringe/dispense_volume',
-            'syringe_interfaces/action/DispenseVolume',
-            f'{{volume_ml: {volume}, flow_ml_per_min: {flow}}}', '--feedback']
+    steps = integer(steps, 'Signed motor steps', -500000, 500000)
+    rate = integer(hz, 'Pulse frequency', 1, 5000)
+    if not steps:
+        raise ValueError('Motor steps cannot be zero')
+    if abs(steps) > 100 * rate:
+        raise ValueError('Move exceeds 100 seconds even before ramping')
+    return ['ros2', 'action', 'send_goal', '/syringe/move_plunger',
+            'syringe_interfaces/action/MovePlunger',
+            f'{{steps: {steps}, step_rate_hz: {float(rate)}}}', '--feedback']
 
 
 def cycle_settings(push, back, repeats, hz):

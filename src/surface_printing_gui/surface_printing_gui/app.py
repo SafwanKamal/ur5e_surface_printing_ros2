@@ -88,7 +88,6 @@ class PrintingApp:
             self.variables[key].trace_add('write', self.invalidate)
         self.variables['mode'].trace_add('write', self.mode_changed)
         self.variables['print_pattern'].trace_add('write', self.rate_changed)
-        self.variables['step_rate_hz'].trace_add('write', self.rate_changed)
         self.variables['duration_auto'].trace_add('write', self.rate_changed)
         self.rate_changed()
         theme.enable_wheel_scrolling(root)
@@ -618,14 +617,12 @@ class PrintingApp:
                    choices=('Continuous', 'Push / retract cycles'))
         self.field(right, 'print_a', 'Push A (steps)', '10', numeric=(1, 500000, True))
         self.field(right, 'print_b', 'Retract B (steps)', '5', numeric=(1, 500000, True))
-        self.field(right, 'step_rate_hz', 'Pulse frequency (Hz; 0 = legacy flow)', '200', numeric=(0, 5000, True))
+        self.field(right, 'step_rate_hz', 'Pulse frequency (Hz)', '200', numeric=(1, 5000, True))
         self.cycle_note = ttk.Label(right, style='Note.TLabel', wraplength=470,
                                     text='V5 • Repeats during motion. Stops mid-cycle if needed. '
                                          'Use A > B for net extrusion.')
         self.cycle_note.grid(row=right.grid_size()[1], column=0, columnspan=3, sticky='w')
         self.field(right, 'max_pulses', 'Pulse budget (0 = no count cap)', '0', numeric=(0, 2147483647, True))
-        self.field(right, 'flow', 'Legacy flow (mL/min)', '1', numeric=(0.001, 5))
-        self.field(right, 'volume', 'Legacy volume budget (mL)', '1', numeric=(0.001, 5))
         self.variables.setdefault('duration_auto', tk.StringVar(value='1'))
         auto = ttk.Checkbutton(right, text='Size the duration budget from the plan (plan + 8 s)',
                                variable=self.variables['duration_auto'], onvalue='1', offvalue='0')
@@ -642,7 +639,7 @@ class PrintingApp:
         self.confirmed.trace_add('write', self.update_execute_button)
         self.extrude.trace_add('write', self.update_execute_button)
         self.job_fields = ('mode', 'domain', 'workspace', 'world_csv', 'trajectory', 'line', 'speed', 'avg_speed',
-                           'speed_tol', 'velocity', 'acceleration', 'eef_step', 'flow', 'duration', 'duration_auto', 'volume',
+                           'speed_tol', 'velocity', 'acceleration', 'eef_step', 'duration', 'duration_auto',
                            'step_rate_hz', 'max_pulses', 'start_tolerance',
                            'print_pattern', 'print_a', 'print_b')
 
@@ -691,24 +688,16 @@ class PrintingApp:
             self.cycle_note.grid()
         else:
             self.cycle_note.grid_remove()
-        for key in ('print_a', 'print_b', 'flow', 'volume'):
+        for key in ('print_a', 'print_b'):
             for widget in self.field_rows[key]:
-                if cyclic == (key in ('print_a', 'print_b')):
+                if cyclic:
                     widget.grid()
                 else:
                     widget.grid_remove()
         self.field_rows['step_rate_hz'][0].configure(
-            text='Pulse frequency (Hz, both legs)' if cyclic else 'Pulse frequency (Hz; 0 = legacy flow)')
-        try:
-            legacy = not cyclic and float(self.get('step_rate_hz')) == 0
-        except ValueError:
-            legacy = False
-        auto = self.variables.get('duration_auto') is not None and self.get('duration_auto') == '1'
-        for key, enabled in (('flow', legacy), ('volume', legacy), ('max_pulses', not legacy),
-                             ('duration', not auto)):
-            widget = self.entries.get(key)
-            if widget is not None:
-                widget.configure(state='normal' if enabled else 'disabled')
+            text='Pulse frequency (Hz, both legs)' if cyclic else 'Pulse frequency (Hz)')
+        auto = self.get('duration_auto') == '1'
+        self.entries['duration'].configure(state='disabled' if auto else 'normal')
 
     def job_key(self):
         values = tuple(self.get(k) for k in self.job_fields)
@@ -749,7 +738,7 @@ class PrintingApp:
             integer(self.get('print_a'), 'Push A', 1, 500000)
             integer(self.get('print_b'), 'Retract B', 1, 500000)
         return budget_problems(info['duration'], self.duration_budget(info), self.get('step_rate_hz'),
-                               self.get('max_pulses'), self.get('flow'), self.get('volume'))
+                               self.get('max_pulses'))
 
     def duration_budget(self, info=None):
         """Seconds passed to the executor: auto-sized from the saved plan unless overridden."""
@@ -854,7 +843,7 @@ class PrintingApp:
     def execution_args(self, execute):
         return execution(self.session(), self.get('trajectory'), execute,
                          self.extrude.get() if execute else False, self.confirmed.get(),
-                         self.get('flow'), self.duration_budget(), self.get('volume'),
+                         self.duration_budget(),
                          self.get('step_rate_hz'), self.get('max_pulses'), self.get('start_tolerance'),
                          cycle=self.print_cycle())
 
@@ -883,8 +872,8 @@ class PrintingApp:
                          'The pump has no encoder, pressure feedback or cumulative travel sensor.')
         modes = ('Dispense / retract', 'Push / retract cycles')
         mode = self.field(pump, 'pump_mode', 'Mode', modes[0], choices=modes)
-        self.field(pump, 'pump_volume', 'Signed volume (mL)', '0.1', numeric=(-5, 5))
-        self.field(pump, 'pump_flow', 'Flow magnitude (mL/min)', '1', numeric=(0.001, 5))
+        self.field(pump, 'pump_steps', 'Signed motor steps', '-10', numeric=(-500000, 500000, True))
+        self.field(pump, 'pump_hz', 'Pulse frequency (Hz)', '200', numeric=(1, 5000, True))
         self.field(pump, 'cycle_a', 'Push A (steps)', '10', numeric=(1, 500000))
         self.field(pump, 'cycle_b', 'Retract B (steps)', '5', numeric=(1, 500000))
         self.field(pump, 'cycle_n', 'Complete cycles', '1', numeric=(1, 250000))
@@ -896,7 +885,7 @@ class PrintingApp:
         start, _ = self.buttons(pump, [('Dispense / retract', self.dispense_pump),
                                        ('Pump STOP', lambda: self.request_stop(pump_only=True))],
                                 primary=('Dispense / retract',))
-        regular = ('pump_volume', 'pump_flow')
+        regular = ('pump_steps', 'pump_hz')
         self.cycle_fields = ('cycle_a', 'cycle_b', 'cycle_n', 'cycle_hz')
 
         def refresh(*_):
@@ -910,7 +899,7 @@ class PrintingApp:
                         widget.grid_remove()
             start.configure(text='Run cycles' if cycling else modes[0], state='normal')
             if not cycling:
-                self.pump_summary.set('Ramped motion. A negative volume retracts the plunger.')
+                self.pump_summary.set('Ramped motion. With the lab wiring, negative steps push and positive steps retract.')
                 return
             try:
                 _, summary = cycle_settings(*(self.get(k) for k in self.cycle_fields))
@@ -937,7 +926,7 @@ class PrintingApp:
                               acknowledged=self.pump_confirmed.get())
             self.run('Pump cycles', argv, kind='motion')
         else:
-            argv = dispense(self.session(), self.get('pump_volume'), self.get('pump_flow'), self.pump_confirmed.get())
+            argv = dispense(self.session(), self.get('pump_steps'), self.get('pump_hz'), self.pump_confirmed.get())
             self.run('Pump dispense', argv, kind='motion')
         self.pump_confirmed.set(False)
 
