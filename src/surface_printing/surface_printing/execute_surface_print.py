@@ -253,18 +253,18 @@ def run(node):
         limits=configured_limits(xml,trajectory.joint_trajectory.joint_names,
                                  data['velocity_scale'],data['acceleration_scale'])
         limits={name:(min(v,.3),a) for name,(v,a) in limits.items()}
-        tolerance=float(data.get('speed_tolerance_fraction',.05))  # older plans: +/-5%
+        speed_tolerance=float(data.get('speed_tolerance_fraction',.05))  # older plans: +/-5%
         speed_report=verify_constant(trajectory,xml,data['link_name'],
                                      data['max_cartesian_speed_mm_s'],
                                      data['average_cartesian_speed_mm_s'],
-                                     node.wrist_bounds,limits,tolerance)
+                                     node.wrist_bounds,limits,speed_tolerance)
         node.get_logger().info(
             f"Planned target-speed coverage (report only): {100*speed_report['coverage_fraction']:.2f}% "
-            f"of path within +/-{100*tolerance:g}% of {data['average_cartesian_speed_mm_s']:.3f} mm/s")
+            f"of path within +/-{100*speed_tolerance:g}% of {data['average_cartesian_speed_mm_s']:.3f} mm/s")
         node.speed_tracker=SpeedTracker(
             TCPModel(xml,data['link_name'],list(trajectory.joint_trajectory.joint_names)),
             trajectory.joint_trajectory.joint_names,data['max_cartesian_speed_mm_s'],
-            data['average_cartesian_speed_mm_s'],speed_report['path_length_mm'],.25,tolerance)
+            data['average_cartesian_speed_mm_s'],speed_report['path_length_mm'],.25,speed_tolerance)
         node.get_logger().info('Live speed measurements are report-only; '
                                'speed excursions do not abort execution')
     else:

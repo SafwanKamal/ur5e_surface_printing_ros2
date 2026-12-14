@@ -212,7 +212,11 @@ class DemoSafety(unittest.TestCase):
                          velocity_scale=.03,acceleration_scale=.03)
             plan.write_text(yaml.safe_dump(saved))
             logger=Mock();n.get_logger=lambda:logger
+            params["start_tolerance_rad"] = .005
+            namespace["start_matches"] = Mock()
             run(n)
+            # The speed band must never relax either joint start check.
+            self.assertEqual([c.args[2] for c in namespace["start_matches"].call_args_list], [.005, .005])
             self.assertGreaterEqual(logger.warning.call_count,2)
             self.assertFalse(n.extruding)
             n.robot.send_goal_async.reset_mock()
