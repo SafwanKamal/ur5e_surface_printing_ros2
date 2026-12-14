@@ -1,20 +1,20 @@
 # Syringe firmware
 
-## Push/retract cycles on Mega 2560 (V4)
+## Push/retract cycles on Mega 2560 (V5)
 
 1. With the pump disconnected from power, close the syringe controller and
-   upload [the V4 sketch](../firmware/syringe_stepper_ramped_enable/syringe_stepper_ramped_enable.ino)
+   upload [the V5 sketch](../firmware/syringe_stepper_ramped_enable/syringe_stepper_ramped_enable.ino)
    using the Arduino Mega 2560 board target. Close Serial Monitor.
 2. In a ROS 2 Jazzy terminal at the workspace root, rebuild and source the overlay.
 
    ```bash
-   colcon build --symlink-install --packages-up-to syringe_interfaces syringe_controller surface_printing_gui
+   colcon build --symlink-install --packages-select syringe_interfaces syringe_controller surface_printing surface_printing_gui
    source install/setup.bash
    ros2 run surface_printing_gui printing_gui
    ```
 
 3. Launch the syringe controller in a physical session. Verify the log reports
-   `SYRINGE_STEPPER_RAMP_ENABLE_V4`. An older board can still run ordinary
+   `SYRINGE_STEPPER_RAMP_ENABLE_V5`. An older board can still run ordinary
    dispense jobs. The new controller rejects cycles on V3 and DEMO_V1.
 4. Under **5 Syringe → Push / retract cycles**, check free travel on both sides
    of the starting position. Start with one unloaded, low-rate cycle. Check
@@ -41,11 +41,31 @@ pulses. Position is signed in driver coordinates. No automatic return follows.
 The rate is 1–5000 Hz subject to the controller's configured maximum. Nominal
 pulse time is limited to 100 s using whole microsecond half-periods rounded
 up. Serial handling and driver enable settling can increase elapsed time.
-Cycle mode has a 1.5 s communication watchdog and a 110 s wall-clock limit.
+Manual cycling has a 1.5 s communication watchdog and a 110 s wall-clock limit.
 Both STOP and ESTOP interrupt cycling immediately. The ramp, 20 s watchdog
-and stop behavior of MOVE and START are retained. Plan & Print is unchanged.
+and stop behavior of MOVE and START are retained.
 
-## Existing V3 behavior retained in V4
+## Cyclic printing in Plan & Print
+
+Select **Push / retract cycles**, set A and B in pulses and choose one frequency.
+Leave the duration budget on automatic. The pulse budget counts both directions.
+Use A > B for net extrusion. Check available stroke for the whole path, including
+the final partial push. The estimated cycle count in the check log is advisory.
+Enable physical extrusion only after checking the plan and tool setup.
+
+With extrusion enabled, the executor checks V5 support before commanding motion.
+The V4 sketch still supports finite manual cycles only. Measured robot motion
+starts a single `CYCLE_RUN <signed_A> <B> <timeout_ms> <Hz>` command. The controller
+uses its configured extrusion direction. The Mega repeats at fixed rate until
+the executor requests ESTOP at path completion or abort. No final retraction
+or partial-cycle compensation is added. Service and USB latency affect timing.
+
+The print uses the existing 2 s ROS keepalive lease and a 1.5 s firmware
+heartbeat watchdog. The firmware deadline is the shorter of the execution
+budget and the estimated path time plus 5 s, up to 3600 s. A missed deadline
+faults the run. The manual 100 s admission limit applies only to finite moves.
+
+## Existing V3 behavior retained in V5
 
 `firmware/syringe_stepper_ramped_enable/syringe_stepper_ramped_enable.ino`
 is based on the working sketch supplied by Safwan. Its pulse engine, 10 ms

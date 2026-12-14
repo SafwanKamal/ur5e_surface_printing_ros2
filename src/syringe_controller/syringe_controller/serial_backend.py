@@ -3,9 +3,9 @@
 import threading
 import time
 
-from .cycles import V4
+from .cycles import V4, V5
 
-STEPPER_PROTOCOLS = ("SYRINGE_STEPPER_RAMP_ENABLE_V3", V4)
+STEPPER_PROTOCOLS = ("SYRINGE_STEPPER_RAMP_ENABLE_V3", V4, V5)
 
 
 class SerialBackend:
@@ -175,7 +175,7 @@ class SerialBackend:
                 if self.owner is not None or self.moving or self.fault:
                     return False
             if self.protocol in STEPPER_PROTOCOLS:
-                # V3/V4 have fixed watchdogs and no WATCHDOG command.
+                # V3–V5 have fixed watchdogs and no WATCHDOG command.
                 return True
             for command in ("WATCHDOG TIMEOUT 1500", "WATCHDOG ON"):
                 if not self._ack(command, "WATCHDOG"):
@@ -194,7 +194,7 @@ class SerialBackend:
                 ):
                     return False
 
-                self.feedback_timeout = (1.5 if command.startswith("CYCLE ") else
+                self.feedback_timeout = (1.5 if command.startswith(("CYCLE ", "CYCLE_RUN ")) else
                                          20.0 if self.protocol in STEPPER_PROTOCOLS else 1.0)
                 self.moving = True
                 self.last_rx = time.monotonic()
@@ -254,7 +254,7 @@ class SerialBackend:
                 self.stops_pending -= 1
 
     def _stop_locked(self):
-        # V3/V4 STOP for ordinary motion means ramp-down (ACK STOPPING). ESTOP is its immediate stop.
+        # V3–V5 STOP for ordinary motion means ramp-down (ACK STOPPING). ESTOP is its immediate stop.
         command = "ESTOP" if self.protocol in STEPPER_PROTOCOLS else "STOP"
         acknowledged = self._ack(
             command,

@@ -31,10 +31,11 @@ from syringe_interfaces.action import (
 )
 from syringe_interfaces.srv import (
     SetExtrusion,
+    StartCyclicExtrusion,
     SetFlow,
 )
 
-from .cycles import V4, cycle_command
+from .cycles import V4, V5, cycle_command
 from .calibration import Calibration
 from .serial_backend import SerialBackend
 from .motion_profile import move_duration
@@ -131,7 +132,7 @@ class SyringeSerialNode(Node):
 
                     if line.strip() in (b"READY SYRINGE_DEMO_V1",
                                         b"READY SYRINGE_STEPPER_RAMP_ENABLE_V3",
-                                        f"READY {V4}".encode()):
+                                        f"READY {V4}".encode(), f"READY {V5}".encode()):
                         protocol = line.strip().decode().split()[1]
                         ready = True
 
@@ -145,7 +146,7 @@ class SyringeSerialNode(Node):
                     "Arduino did not send a supported READY banner; "
                     "close Serial Monitor/other controllers, check USB, "
                     "then reset the Mega while this launch is waiting. "
-                    "Supported firmware: stepper V4, V3 and DEMO_V1"
+                    "Supported firmware: stepper V5, V4, V3 and DEMO_V1"
                 )
 
             self.backend = SerialBackend(
@@ -201,6 +202,11 @@ class SyringeSerialNode(Node):
             "syringe/set_extrusion",
             self._extrusion,
             callback_group=self.group,
+        )
+
+        self.cyclic_srv = self.create_service(
+            StartCyclicExtrusion, "syringe/start_cyclic_extrusion",
+            self._cyclic, callback_group=self.group,
         )
 
         self.flow_srv = self.create_service(
@@ -295,10 +301,32 @@ class SyringeSerialNode(Node):
 
         return response
 
+    def _cyclic(self, request, response):
+        try:
+            if self.backend.protocol != V5:
+                raise ValueError("Cyclic printing requires Mega V5 firmware")
+            a, b = request.push_steps, request.retract_steps
+            if not (1 <= a <= 500000 and 1 <= b <= 500000 and
+                    1 <= request.timeout_ms <= 3600000 and 1 <= request.step_rate_hz <= 5000):
+                raise ValueError("Invalid cyclic print steps, timeout or frequency")
+            rate = self.cal.rate(request.step_rate_hz)
+            if request.check_only:
+                response.success, response.message = True, "Cyclic settings accepted"
+            else:
+                push = self.cal.extrusion_direction * a
+                response.success, response.message = self._leased_start(
+                    f"CYCLE_RUN {push} {b} {request.timeout_ms} {rate}", True)
+        except ValueError as error:
+            response.success, response.message = False, str(error)
+        return response
+
     def _start_flow(self, direction, rate, leased=True):
         if direction not in (-1, 1):
             return False, "direction must be -1 or +1"
 
+        return self._leased_start(f"START {direction} {rate}", leased)
+
+    def _leased_start(self, command, leased):
         owner = ("flow", object())
 
         lease = 2.0 if leased else None
@@ -311,10 +339,7 @@ class SyringeSerialNode(Node):
                 + str(self.backend.snapshot()["fault"] or "reservation unavailable"),
             )
 
-        success = self.backend.start(
-            f"START {direction} {rate}",
-            owner,
-        )
+        success = self.backend.start(command, owner)
 
         if not success:
             self.backend.release(owner)

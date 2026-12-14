@@ -16,7 +16,7 @@ from rclpy.signals import SignalHandlerOptions
 from rosidl_runtime_py.set_message import set_message_fields
 from std_msgs.msg import Empty, Float64
 from std_srvs.srv import Trigger
-from syringe_interfaces.srv import SetFlow, SetExtrusion
+from syringe_interfaces.srv import SetFlow, SetExtrusion, StartCyclicExtrusion
 from std_msgs.msg import String
 from .common import WorkNode, validate_trajectory, speed_scaling_fraction
 from .demo_geometry import validate_budget, validate_pulse_budget
@@ -51,6 +51,7 @@ class PrintNode(WorkNode):
             '/speed_scaling_state_broadcaster/speed_scaling',self.scaling,qos_profile_sensor_data)
         self.flow=self.create_client(SetFlow,'/syringe/set_flow')
         self.frequency=self.create_client(SetExtrusion,'/syringe/set_extrusion')
+        self.cyclic=self.create_client(StartCyclicExtrusion,'/syringe/start_cyclic_extrusion')
         self.stop=self.create_client(Trigger,'/syringe/stop')
         self.abort_srv=self.create_service(Trigger,'/surface_printing/stop',self.abort)
         self.robot=ActionClient(self,ExecuteTrajectory,'/execute_trajectory')
@@ -78,6 +79,8 @@ class PrintNode(WorkNode):
     def tick(self):
         if self.cleaning: return
         if self.error: raise RuntimeError(self.error)
+        if getattr(self, 'cycle_start_pending', False) and self.result_future.done():
+            raise RuntimeError('Robot ended while waiting for cyclic extrusion ACK')
         now=time.monotonic()
         if self.monitoring:
             if now>self.deadline: raise RuntimeError('Maximum execution time reached')
@@ -197,6 +200,13 @@ def start_matches(node, trajectory, tolerance):
 
 
 def extrusion_request(node, flow):
+    if getattr(node, 'cycle_push', 0):
+        req=StartCyclicExtrusion.Request()
+        req.push_steps=node.cycle_push
+        req.retract_steps=node.cycle_retract
+        req.step_rate_hz=int(node.step_rate)
+        req.timeout_ms=node.cycle_timeout_ms
+        return node.cyclic, req
     if node.frequency_mode:
         req=SetExtrusion.Request()
         req.enabled=True; req.direction=node.extrusion_direction; req.step_rate_hz=node.step_rate
@@ -219,6 +229,13 @@ def run(node):
     flow=None if node.frequency_mode else float(node.parameter('flow_ml_per_min',1.0))
     tolerance=float(node.parameter('start_tolerance_rad',0.01))
     max_seconds=float(node.parameter('max_duration_sec',60.0))
+    node.cycle_push=node.parameter('cycle_push_steps',0)
+    node.cycle_retract=node.parameter('cycle_retract_steps',0)
+    if node.cycle_push or node.cycle_retract:
+        if not all(type(v) is int and 1<=v<=500000 for v in (node.cycle_push,node.cycle_retract)):
+            raise ValueError('Cyclic extrusion requires positive integer A and B up to 500000')
+        if not node.frequency_mode or not 0<max_seconds<=3600:
+            raise ValueError('Cyclic extrusion requires a pulse frequency and a duration up to 3600 s')
     node.max_volume=math.inf if node.frequency_mode else float(node.parameter('max_volume_ml',1.0))
     def budget(seconds, effective_flow=flow):
         if node.frequency_mode:
@@ -281,6 +298,11 @@ def run(node):
     start_matches(node,trajectory,tolerance)
     setting=(f'frequency={node.step_rate:g} Hz, pulse budget={node.max_pulses}; volume uncalibrated'
              if node.frequency_mode else f'flow={flow:g} mL/min')
+    if node.cycle_push:
+        half_us=math.ceil(500000/node.step_rate)
+        estimate=duration*500000/half_us/(node.cycle_push+node.cycle_retract)
+        setting=(f'cyclic A={node.cycle_push}, B={node.cycle_retract}, {node.step_rate:g} Hz, '
+                 f'~{estimate:.2f} cycles nominal; stop on path end')
     node.get_logger().info(f'Validated {duration:.2f}s plan, {setting}; '
                            f'execute={execute}, extrude={extrude}')
     if not execute:
@@ -308,9 +330,14 @@ def run(node):
         if 'fault' in getattr(stopped, 'message', '').lower():
             raise RuntimeError('Syringe is faulted before robot motion: '+stopped.message)
         if extrude:
-            extrusion_client,_=extrusion_request(node,flow)
+            node.cycle_timeout_ms=math.ceil(1000*min(max_seconds,actual_estimate+5.))
+            extrusion_client,probe=extrusion_request(node,flow)
             if not extrusion_client.wait_for_service(timeout_sec=5):
                 raise RuntimeError('Syringe extrusion service unavailable')
+            if node.cycle_push:
+                probe.check_only=True
+                checked=node.wait(extrusion_client.call_async(probe),3)
+                if not checked.success: raise RuntimeError(checked.message)
     start_matches(node,trajectory,tolerance)
     node.joint_names=list(trajectory.joint_trajectory.joint_names)
     node.started=node.last_motion=time.monotonic()
@@ -326,17 +353,23 @@ def run(node):
         while not node.motion_seen:
             rclpy.spin_once(node,timeout_sec=.02); node.tick()
             if node.result_future.done(): raise RuntimeError('Robot ended before extrusion could start')
+        if node.cycle_push and node.result_future.done():
+            raise RuntimeError('Path already finished before cycle start')
         extrusion_client,req=extrusion_request(node,flow)
         # Include service latency in the conservative extrusion budget.
         flow_requested=time.monotonic()
+        node.cycle_start_pending=bool(node.cycle_push)
         response=node.wait(extrusion_client.call_async(req),3)
+        node.cycle_start_pending=False
         if not response.success: raise RuntimeError(response.message)
         if not node.frequency_mode:
             node.effective_flow=response.effective_flow_ml_per_min
         node.extruding=True; node.flow_started=flow_requested; node.last_ping=0
         budget(actual_estimate+3.,node.effective_flow)
         node.tick()
-        if node.frequency_mode:
+        if node.cycle_push:
+            node.get_logger().info('Cycling until trajectory completion: '+setting)
+        elif node.frequency_mode:
             node.get_logger().info(f'Extruding at target {node.step_rate:g} Hz, direction '
                                    f'{node.extrusion_direction}; firmware ramps; volume uncalibrated')
         else:

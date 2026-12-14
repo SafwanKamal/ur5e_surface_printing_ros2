@@ -16,7 +16,7 @@ for package in ('syringe_controller', 'surface_printing_gui'):
 
 from test_serial_safety import Port
 from syringe_controller.calibration import Calibration
-from syringe_controller.cycles import V4, cycle_command, cycle_profile
+from syringe_controller.cycles import V4, V5, cycle_command, cycle_profile
 from syringe_controller.serial_backend import SerialBackend
 from syringe_controller.motion_profile import move_duration
 from surface_printing_gui.commands import Session, cycle_pump, cycle_settings, action_outcome
@@ -54,10 +54,10 @@ class PumpCycles(unittest.TestCase):
         source = ROOT / 'src/syringe_controller/syringe_controller/syringe_serial_node.py'
         cls = next(c for c in ast.parse(source.read_text()).body if isinstance(c, ast.ClassDef))
         cls.bases = []
-        cls.body = [m for m in cls.body if m.name in ('_convert', '_goal', '_execute')]
+        cls.body = [m for m in cls.body if m.name in ('_convert', '_goal', '_execute', '_cyclic', '_leased_start')]
         self.kind = NS(Result=NS, Feedback=NS)
         self.volume = NS(Result=NS, Feedback=NS)
-        env = dict(rclpy=NS(ok=lambda: True), GoalResponse=NS(ACCEPT=True, REJECT=False),
+        env = dict(V5=V5, rclpy=NS(ok=lambda: True), GoalResponse=NS(ACCEPT=True, REJECT=False),
                    CyclePlunger=self.kind, DispenseVolume=self.volume, time=time,
                    cycle_command=cycle_command, move_duration=move_duration)
         exec(compile(ast.Module(body=[cls], type_ignores=[]), str(source), 'exec'), env)
@@ -91,6 +91,22 @@ class PumpCycles(unittest.TestCase):
         result = self.node._execute(handle, self.kind)
         self.assertIsNone(self.node.backend.owner)
         return result
+
+    def test_print_preflight_lease_and_stop(self):
+        req = NS(push_steps=10, retract_steps=4, step_rate_hz=200,
+                 timeout_ms=185000, check_only=True)
+        self.assertFalse(self.node._cyclic(req, NS()).success)  # V4
+        self.node.backend.protocol = V5
+        self.assertTrue(self.node._cyclic(req, NS()).success)
+        self.assertEqual(self.port.commands, [])
+        req.check_only = False
+        self.assertTrue(self.node._cyclic(req, NS()).success)
+        self.assertEqual(self.port.commands[0], 'CYCLE_RUN -10 4 185000 200')
+        self.assertEqual(self.node.backend.lease_sec, 2.0)
+        self.assertFalse(self.node._cyclic(req, NS()).success)
+        self.assertTrue(self.node.backend.stop())
+        self.assertIn('ESTOP', self.port.commands)
+        self.assertIsNone(self.node.backend.owner)
 
     def test_correct_total(self):
         result = self.execute()

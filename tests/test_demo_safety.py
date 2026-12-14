@@ -57,6 +57,13 @@ class DemoSafety(unittest.TestCase):
     def test_measured_motion(self):
         n = self.node(); n.tick(); self.assertTrue(n.motion_seen)
 
+    def test_completion_during_cycle_start_triggers_cleanup(self):
+        n = self.node()
+        n.cycle_start_pending = True
+        n.result_future = NS(done=lambda:True)
+        with self.assertRaisesRegex(RuntimeError, 'waiting for cyclic extrusion ACK'):
+            n.tick()
+
     def test_stale_joints(self):
         n = self.node(); n.joints_received -= 1
         with self.assertRaisesRegex(RuntimeError, 'joint feedback stale'): n.tick()
@@ -197,6 +204,36 @@ class DemoSafety(unittest.TestCase):
             n.flow.call_async.assert_not_called()
             self.assertEqual(n.stop.call_async.call_count,2)
             self.assertFalse(n.extruding)
+            # Cyclic print checks V5 before sending the trajectory, waits for
+            # measured progress and stops even mid-cycle when MoveIt returns.
+            events=[]
+            params.update(cycle_push_steps=10, cycle_retract_steps=4, max_duration_sec=200.)
+            result.done=lambda: False
+            def progress(*args, **kwargs):
+                events.append('motion')
+                n.motion_seen=True
+            namespace.update(StartCyclicExtrusion=NS(Request=lambda:NS(check_only=False)),
+                             rclpy=NS(spin_once=progress), validate_trajectory=lambda t:150.)
+            n.cyclic=Mock()
+            n.cyclic.call_async.side_effect=lambda req: (
+                events.append('probe' if req.check_only else 'cycle') or NS(success=True))
+            n.stop.call_async.side_effect=lambda req: events.append('stop') or NS(success=True)
+            n.robot.send_goal_async.side_effect=lambda req: events.append('goal') or goal
+            n.motion_seen=False
+            run(n)
+            self.assertEqual(events,['stop','probe','goal','motion','cycle','stop'])
+            req=n.cyclic.call_async.call_args.args[0]
+            self.assertEqual((req.push_steps,req.retract_steps,req.step_rate_hz,req.timeout_ms),
+                             (10,4,200,155000))
+            events.clear()
+            n.cyclic.call_async.side_effect=lambda req:NS(success=False,message='Requires V5')
+            with self.assertRaisesRegex(RuntimeError,'Requires V5'):
+                run(n)
+            self.assertEqual(events,['stop'])
+            n.stop.call_async.side_effect=None
+            n.robot.send_goal_async.side_effect=None
+            params.update(cycle_push_steps=0,cycle_retract_steps=0)
+            namespace['validate_trajectory']=lambda t:10.
             # Completed motion remains successful even when measured speed
             # exceeds maximum or target coverage is low: telemetry is report-only.
             namespace.update(

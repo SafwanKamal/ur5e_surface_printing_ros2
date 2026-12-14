@@ -1,6 +1,7 @@
 """Finite direct-rate pump cycles, independent of ROS and serial I/O."""
 
 V4 = "SYRINGE_STEPPER_RAMP_ENABLE_V4"
+V5 = "SYRINGE_STEPPER_RAMP_ENABLE_V5"
 
 
 def cycle_profile(push, retract, cycles, rate):
@@ -17,8 +18,8 @@ def cycle_profile(push, retract, cycles, rate):
 
 
 def cycle_command(goal, calibration, protocol):
-    if protocol != V4:
-        raise ValueError("Push/retract cycles require V4 firmware")
+    if protocol not in (V4, V5):
+        raise ValueError("Push/retract cycles require V4 or V5 firmware")
     total, duration = cycle_profile(goal.push_steps, goal.retract_steps,
                                     goal.cycles, goal.step_rate_hz)
     rate = calibration.rate(goal.step_rate_hz)

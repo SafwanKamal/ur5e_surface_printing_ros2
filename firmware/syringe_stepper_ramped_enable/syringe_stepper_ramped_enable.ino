@@ -51,7 +51,8 @@ long commanded_move_steps = 0;
 long position_steps = 0;
 // Only CYCLE skips acceleration. Count both legs toward the finite total.
 unsigned long push_steps, retract_steps, leg_left, cycle_started_ms;
-bool pushing;
+bool pushing, print_cycle;
+unsigned long cycle_timeout_ms;
 constexpr unsigned long CYCLE_WATCHDOG_MS = 1500;
 constexpr unsigned long CYCLE_LIMIT_MS = 110000;
 const __FlashStringHelper* motionModeName() {
@@ -188,23 +189,30 @@ void handleCommand(char* command) {
     Serial.println(F("ACK ZERO"));
     return;
   }
-  if (strcmp(name, "CYCLE") == 0) {
-    long push, back, repeats, rate;
+  const bool printing = strcmp(name, "CYCLE_RUN") == 0;
+  if (printing || strcmp(name, "CYCLE") == 0) {
+    // Third argument is a timeout in ms for prints, a repeat count for manual moves.
+    long push, back, limit, rate;
     if (!parseLong(strtok(nullptr, " \t"), push) ||
         !parseLong(strtok(nullptr, " \t"), back) ||
-        !parseLong(strtok(nullptr, " \t"), repeats) ||
+        !parseLong(strtok(nullptr, " \t"), limit) ||
         !parseLong(strtok(nullptr, " \t"), rate) || strtok(nullptr, " \t") ||
-        !push || push == INT32_MIN || back <= 0 || repeats <= 0 || !validRate(rate)) {
+        !push || push == INT32_MIN || back <= 0 || limit <= 0 || !validRate(rate)) {
       Serial.println(F("ERROR BAD_CYCLE")); return;
     }
     if (motion_mode != MotionMode::IDLE) { Serial.println(F("ERROR BUSY")); return; }
     // Divide before multiplying to reject overflow and runs over 100 s.
     const unsigned long half_us = (500000UL + rate - 1) / rate;
     const unsigned long pair = (unsigned long)labs(push) + (unsigned long)back;
-    if (pair > 50000000UL / half_us / (unsigned long)repeats) {
+    if (printing && (limit > 3600000L || labs(push) > 500000L || back > 500000L)) {
+      Serial.println(F("ERROR BAD_PRINT_LIMIT")); return;
+    }
+    if (!printing && pair > 50000000UL / half_us / (unsigned long)limit) {
       Serial.println(F("ERROR CYCLE_TOO_LONG")); return;
     }
-    const unsigned long total = pair * repeats;
+    print_cycle = printing;
+    cycle_timeout_ms = printing ? (unsigned long)limit : CYCLE_LIMIT_MS;
+    const unsigned long total = printing ? 0 : pair * limit;
     push_steps = leg_left = labs(push);
     retract_steps = back;
     pushing = true;
@@ -212,7 +220,7 @@ void handleCommand(char* command) {
     actual_rate_hz = rate;
     half_period_us = half_us;
     cycle_started_ms = millis();
-    Serial.println(F("ACK CYCLE"));
+    Serial.println(printing ? F("ACK CYCLE_RUN") : F("ACK CYCLE"));
     return;
   }
   if (strcmp(name, "START") == 0) {
@@ -313,15 +321,16 @@ void serviceMotion() {
     if (motion_mode == MotionMode::CYCLE) --leg_left;
     if (motion_mode == MotionMode::FINITE || motion_mode == MotionMode::CYCLE) {
       ++completed_move_steps;
-      --remaining_steps;
-      if (remaining_steps == 0) finish_after_falling_edge = true;
+      if (motion_mode == MotionMode::FINITE || !print_cycle) {
+        if (--remaining_steps == 0) finish_after_falling_edge = true;
+      }
     }
   } else {
     setPulseLow();
     if (motion_mode == MotionMode::CYCLE) {
       // Change DIR only after STEP falls. Keep a full LOW half-period
       // before the next rising edge, even after delayed loop iterations.
-      if (!leg_left && remaining_steps) {
+      if (!leg_left && !finish_after_falling_edge) {
         pushing = !pushing;
         leg_left = pushing ? push_steps : retract_steps;
         direction_sign = -direction_sign;
@@ -352,13 +361,18 @@ void serviceProgress() {
   Serial.print(F("PROGRESS "));
   Serial.print(motion_mode == MotionMode::CYCLE ? (long)completed_move_steps :
                direction_sign * (long)completed_move_steps);
+  if (motion_mode == MotionMode::CYCLE && print_cycle) {
+    Serial.print(F(" POS "));
+    Serial.println(position_steps);
+    return;
+  }
   Serial.print(F(" OF "));
   Serial.println(commanded_move_steps);
 }
 void serviceWatchdog() {
   if (motion_mode == MotionMode::IDLE) return;
   const bool cycling = motion_mode == MotionMode::CYCLE;
-  if (cycling && millis() - cycle_started_ms >= CYCLE_LIMIT_MS) {
+  if (cycling && millis() - cycle_started_ms >= cycle_timeout_ms) {
     stopMotion(false);
     disableDriver();
     Serial.println(F("FAULT CYCLE_TIMEOUT"));
@@ -382,7 +396,7 @@ void setup() {
   setPulseLow();
   Serial.begin(BAUD_RATE);
   delay(300);
-  Serial.println(F("READY SYRINGE_STEPPER_RAMP_ENABLE_V4"));
+  Serial.println(F("READY SYRINGE_STEPPER_RAMP_ENABLE_V5"));
   printStatus();
 }
 void loop() {

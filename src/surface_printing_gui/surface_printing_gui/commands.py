@@ -215,7 +215,7 @@ PLAN_MAX_AGE_SEC = 1200  # Passed to the executor as max_plan_age_sec (20 minute
 
 
 def execution(session, trajectory, execute, extrude, confirmed, flow, seconds, volume,
-              step_rate_hz=0, max_pulses=0, start_tolerance=None):
+              step_rate_hz=0, max_pulses=0, start_tolerance=None, cycle=None):
     if extrude and session.simulation:
         raise ValueError('Mock mode forbids extrusion')
     if execute and not session.simulation and not confirmed:
@@ -225,6 +225,11 @@ def execution(session, trajectory, execute, extrude, confirmed, flow, seconds, v
                      max_pulses=integer(max_pulses, 'Pulse budget', 0, 2147483647)) if rate else
                 dict(step_rate_hz=0.0, flow_ml_per_min=number(flow, 'Flow', 0.001, 5),
                      max_volume_ml=number(volume, 'Volume budget', 0.001, 5)))
+    if cycle is not None:
+        if not rate:
+            raise ValueError('Cyclic extrusion requires a positive pulse frequency')
+        settings.update(cycle_push_steps=integer(cycle[0], 'Push A', 1, 500000),
+                        cycle_retract_steps=integer(cycle[1], 'Retract B', 1, 500000))
     if start_tolerance not in (None, ''):
         settings['start_tolerance_rad'] = number(start_tolerance, 'Start tolerance', 0.001, 0.03)
     return ros_run('surface_printing', 'execute_surface_print',

@@ -7,6 +7,7 @@ find_package(action_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SetExtrusion.srv"
+  "srv/StartCyclicExtrusion.srv"
   "srv/SetFlow.srv"
   "action/MovePlunger.action"
   "action/CyclePlunger.action"

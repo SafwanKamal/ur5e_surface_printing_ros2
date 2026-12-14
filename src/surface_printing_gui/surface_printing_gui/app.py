@@ -87,6 +87,7 @@ class PrintingApp:
         for key in self.job_fields:
             self.variables[key].trace_add('write', self.invalidate)
         self.variables['mode'].trace_add('write', self.mode_changed)
+        self.variables['print_pattern'].trace_add('write', self.rate_changed)
         self.variables['step_rate_hz'].trace_add('write', self.rate_changed)
         self.variables['duration_auto'].trace_add('write', self.rate_changed)
         self.rate_changed()
@@ -613,7 +614,15 @@ class PrintingApp:
         right = self.card(cols, '2 · Rehearse or print', 'Execution repeats model/start/scene/speed checks. '
                           f'Plans expire {PLAN_MAX_AGE_SEC // 60} minutes after planning. A run consumes the plan.',
                           column=1, row=0, padx=(8, 0))
+        self.field(right, 'print_pattern', 'Extrusion mode', 'Continuous',
+                   choices=('Continuous', 'Push / retract cycles'))
+        self.field(right, 'print_a', 'Push A (steps)', '10', numeric=(1, 500000, True))
+        self.field(right, 'print_b', 'Retract B (steps)', '5', numeric=(1, 500000, True))
         self.field(right, 'step_rate_hz', 'Pulse frequency (Hz; 0 = legacy flow)', '200', numeric=(0, 5000, True))
+        self.cycle_note = ttk.Label(right, style='Note.TLabel', wraplength=470,
+                                    text='V5 • Repeats during motion. Stops mid-cycle if needed. '
+                                         'Use A > B for net extrusion.')
+        self.cycle_note.grid(row=right.grid_size()[1], column=0, columnspan=3, sticky='w')
         self.field(right, 'max_pulses', 'Pulse budget (0 = no count cap)', '0', numeric=(0, 2147483647, True))
         self.field(right, 'flow', 'Legacy flow (mL/min)', '1', numeric=(0.001, 5))
         self.field(right, 'volume', 'Legacy volume budget (mL)', '1', numeric=(0.001, 5))
@@ -634,7 +643,8 @@ class PrintingApp:
         self.extrude.trace_add('write', self.update_execute_button)
         self.job_fields = ('mode', 'domain', 'workspace', 'world_csv', 'trajectory', 'line', 'speed', 'avg_speed',
                            'speed_tol', 'velocity', 'acceleration', 'eef_step', 'flow', 'duration', 'duration_auto', 'volume',
-                           'step_rate_hz', 'max_pulses', 'start_tolerance')
+                           'step_rate_hz', 'max_pulses', 'start_tolerance',
+                           'print_pattern', 'print_a', 'print_b')
 
     def speed_tolerance_row(self, parent):
         """Slider + entry for the reported target-speed band (±%)."""
@@ -670,9 +680,27 @@ class PrintingApp:
         self.entries['speed_tol'] = entry
         self.field_rows['speed_tol'] = [scale, entry]
 
+    def print_cycle(self):
+        if self.get('print_pattern') == 'Push / retract cycles':
+            return self.get('print_a'), self.get('print_b')
+        return None
+
     def rate_changed(self, *args):
+        cyclic = self.print_cycle() is not None
+        if cyclic:
+            self.cycle_note.grid()
+        else:
+            self.cycle_note.grid_remove()
+        for key in ('print_a', 'print_b', 'flow', 'volume'):
+            for widget in self.field_rows[key]:
+                if cyclic == (key in ('print_a', 'print_b')):
+                    widget.grid()
+                else:
+                    widget.grid_remove()
+        self.field_rows['step_rate_hz'][0].configure(
+            text='Pulse frequency (Hz, both legs)' if cyclic else 'Pulse frequency (Hz; 0 = legacy flow)')
         try:
-            legacy = float(self.get('step_rate_hz')) == 0
+            legacy = not cyclic and float(self.get('step_rate_hz')) == 0
         except ValueError:
             legacy = False
         auto = self.variables.get('duration_auto') is not None and self.get('duration_auto') == '1'
@@ -716,6 +744,10 @@ class PrintingApp:
         info = info or self.current_plan_info()
         if not info:
             return [], {}
+        if self.print_cycle():
+            integer(self.get('step_rate_hz'), 'Cycle frequency', 1, 5000)
+            integer(self.get('print_a'), 'Push A', 1, 500000)
+            integer(self.get('print_b'), 'Retract B', 1, 500000)
         return budget_problems(info['duration'], self.duration_budget(info), self.get('step_rate_hz'),
                                self.get('max_pulses'), self.get('flow'), self.get('volume'))
 
@@ -823,7 +855,8 @@ class PrintingApp:
         return execution(self.session(), self.get('trajectory'), execute,
                          self.extrude.get() if execute else False, self.confirmed.get(),
                          self.get('flow'), self.duration_budget(), self.get('volume'),
-                         self.get('step_rate_hz'), self.get('max_pulses'), self.get('start_tolerance'))
+                         self.get('step_rate_hz'), self.get('max_pulses'), self.get('start_tolerance'),
+                         cycle=self.print_cycle())
 
     def execute_plan(self):
         if not self.gate.ready(self.signature()):
@@ -884,7 +917,7 @@ class PrintingApp:
             except ValueError as exc:
                 summary = str(exc)
                 start.configure(state='disabled')
-            self.pump_summary.set('V4 firmware required. Push A, retract B, repeat at fixed rate without ramping.'
+            self.pump_summary.set('V4 or V5 firmware required. Push A, retract B, repeat at fixed rate without ramping.'
                                   ' Maximum 100 s. Start unloaded at low speed.\n' + summary)
 
         for key in ('pump_mode',) + regular + self.cycle_fields:

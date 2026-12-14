@@ -46,6 +46,27 @@ class DesktopSmoke(unittest.TestCase):
                 app.dispense_pump()
                 self.assertIn('/syringe/dispense_volume', run.call_args.args[1])
 
+            app.notebook.select(3)
+            plan = Path(folder)/'planned.yaml'
+            plan.write_text('duration_sec: 150')
+            app.variables['trajectory'].set(str(plan))
+            app.variables['print_pattern'].set('Push / retract cycles')
+            app.variables['print_a'].set('7')
+            app.variables['print_b'].set('2')
+            app.variables['step_rate_hz'].set('175')
+            root.update()
+            self.assertTrue(app.entries['print_a'].winfo_ismapped())
+            self.assertFalse(app.entries['flow'].winfo_ismapped())
+            argv = app.execution_args(False)
+            self.assertIn('cycle_push_steps:=7', argv)
+            self.assertIn('cycle_retract_steps:=2', argv)
+            self.assertIn('step_rate_hz:=175.0', argv)
+            app.variables['step_rate_hz'].set('0')
+            with self.assertRaises(ValueError):
+                app.execution_args(False)
+            app.variables['print_pattern'].set('Continuous')
+            self.assertFalse(any('cycle_' in arg for arg in app.execution_args(False)))
+
     def test_tabs_plan_gate_changed_file_and_original_domain_stop(self):
         import tkinter as tk
         from surface_printing_gui.app import PrintingApp

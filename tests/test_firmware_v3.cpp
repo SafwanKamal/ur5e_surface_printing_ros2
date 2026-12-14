@@ -8,7 +8,7 @@ void send(const char* text) {char line[100];strcpy(line,text);handleCommand(line
 void reset() {fake_us=0;motion_mode=MotionMode::IDLE;position_steps=0;
   driver_enabled=false;Serial.output.clear();setup();}
 int main() {
-  reset();assert(Serial.output.find("READY SYRINGE_STEPPER_RAMP_ENABLE_V4")!=std::string::npos);
+  reset();assert(Serial.output.find("READY SYRINGE_STEPPER_RAMP_ENABLE_V5")!=std::string::npos);
   for(long steps : {-2000L,4000L}) {
     reset();std::string cmd="MOVE "+std::to_string(steps)+" 200";send(cmd.c_str());
     assert(actual_rate_hz==100 && driver_enabled && pins[ENABLE_PIN]==LOW);
@@ -70,5 +70,22 @@ int main() {
   assert(!driver_enabled && Serial.output.find("FAULT WATCHDOG")!=std::string::npos);
   reset();send("CYCLE -2 1 100 100");fake_us+=110000000;send("PING");loop();
   assert(!driver_enabled && Serial.output.find("FAULT CYCLE_TIMEOUT")!=std::string::npos);
-  std::cout<<"V4 cycles and legacy counts, ramp, enable, STOP/ESTOP and watchdog checks passed (host shim)\n";
+  // A leased print can outlast the manual cap and end in either leg.
+  reset();send("CYCLE_RUN -3 2 125000 200");
+  assert(Serial.output.find("ACK CYCLE_RUN")!=std::string::npos);
+  for(int i=0;i<24004;++i) {
+    if(i%100==0) send("PING");
+    assert(motion_mode==MotionMode::CYCLE && direction_sign==(i%5<3?-1:1));
+    fake_us+=2500;loop();assert(pulse_is_high);
+    fake_us+=2500;loop();assert(!pulse_is_high);
+  }
+  assert(position_steps==-4802 && Serial.output.find("DONE ")==std::string::npos);
+  send("ESTOP");fake_us+=100000;loop();
+  assert(!driver_enabled && motion_mode==MotionMode::IDLE && position_steps==-4802);
+  reset();send("CYCLE_RUN 5 3 180000 200");fake_us+=1600000;loop();
+  assert(!driver_enabled && Serial.output.find("FAULT WATCHDOG")!=std::string::npos);
+  reset();send("CYCLE_RUN 5 3 3000 200");fake_us+=3000000;send("PING");loop();
+  assert(!driver_enabled && Serial.output.find("FAULT CYCLE_TIMEOUT")!=std::string::npos);
+  reset();send("CYCLE_RUN 1 1 3600001 100");assert(!driver_enabled);
+  std::cout<<"V5 cycles and legacy counts, ramp, enable, STOP/ESTOP and watchdog checks passed (host shim)\n";
 }

@@ -1,0 +1,9 @@
+# One leased print. A check never starts the motor.
+bool check_only
+uint32 push_steps
+uint32 retract_steps
+uint32 step_rate_hz
+uint32 timeout_ms
+---
+bool success
+string message
