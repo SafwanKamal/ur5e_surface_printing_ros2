@@ -27,12 +27,14 @@ from std_srvs.srv import Trigger
 from syringe_interfaces.action import (
     DispenseVolume,
     MovePlunger,
+    CyclePlunger,
 )
 from syringe_interfaces.srv import (
     SetExtrusion,
     SetFlow,
 )
 
+from .cycles import V4, cycle_command
 from .calibration import Calibration
 from .serial_backend import SerialBackend
 from .motion_profile import move_duration
@@ -128,7 +130,8 @@ class SyringeSerialNode(Node):
                     line, _, pending = pending.partition(b"\n")
 
                     if line.strip() in (b"READY SYRINGE_DEMO_V1",
-                                        b"READY SYRINGE_STEPPER_RAMP_ENABLE_V3"):
+                                        b"READY SYRINGE_STEPPER_RAMP_ENABLE_V3",
+                                        f"READY {V4}".encode()):
                         protocol = line.strip().decode().split()[1]
                         ready = True
 
@@ -142,7 +145,7 @@ class SyringeSerialNode(Node):
                     "Arduino did not send a supported READY banner; "
                     "close Serial Monitor/other controllers, check USB, "
                     "then reset the Mega while this launch is waiting. "
-                    "Supported: SYRINGE_STEPPER_RAMP_ENABLE_V3 and SYRINGE_DEMO_V1"
+                    "Supported firmware: stepper V4, V3 and DEMO_V1"
                 )
 
             self.backend = SerialBackend(
@@ -209,9 +212,10 @@ class SyringeSerialNode(Node):
 
         self.actions = []
 
-        for action_type, name, volume in (
-            (MovePlunger, "move_plunger", False),
-            (DispenseVolume, "dispense_volume", True),
+        for action_type, name in (
+            (MovePlunger, "move_plunger"),
+            (DispenseVolume, "dispense_volume"),
+            (CyclePlunger, "cycle_plunger"),
         ):
             self.actions.append(
                 ActionServer(
@@ -219,11 +223,11 @@ class SyringeSerialNode(Node):
                     action_type,
                     "syringe/" + name,
                     execute_callback=(
-                        lambda handle, v=volume:
+                        lambda handle, v=action_type:
                         self._execute(handle, v)
                     ),
                     goal_callback=(
-                        lambda goal, v=volume:
+                        lambda goal, v=action_type:
                         self._goal(goal, v)
                     ),
                     cancel_callback=(
@@ -375,8 +379,10 @@ class SyringeSerialNode(Node):
 
         return response
 
-    def _convert(self, goal, volume):
-        if volume:
+    def _convert(self, goal, kind):
+        if kind is CyclePlunger:
+            return cycle_command(goal, self.cal, self.backend.protocol)
+        if kind is DispenseVolume:
             steps = self.cal.volume(goal.volume_ml)
 
             rate, effective = self.cal.flow(
@@ -398,13 +404,14 @@ class SyringeSerialNode(Node):
                 rate * 60.0 / self.cal.pulses_per_ml
             )
 
-        if move_duration(steps, rate) > 100.0:
+        duration = move_duration(steps, rate)
+        if duration > 100.0:
             raise ValueError("Move exceeds the 100-second run-time limit")
-        return steps, rate, effective
+        return f"MOVE {steps} {rate}", steps, duration, effective
 
-    def _goal(self, goal, volume):
+    def _goal(self, goal, kind):
         try:
-            self._convert(goal, volume)
+            self._convert(goal, kind)
 
         except ValueError as error:
             self.get_logger().warning(str(error))
@@ -416,13 +423,13 @@ class SyringeSerialNode(Node):
 
         return GoalResponse.REJECT
 
-    def _execute(self, handle, volume):
-        kind = DispenseVolume if volume else MovePlunger
+    def _execute(self, handle, kind):
+        volume = kind is DispenseVolume
         result = kind.Result()
 
-        steps, rate, effective = self._convert(
+        command, steps, duration, effective = self._convert(
             handle.request,
-            volume,
+            kind,
         )
 
         if volume:
@@ -446,7 +453,7 @@ class SyringeSerialNode(Node):
                 )
 
             elif not self.backend.start(
-                f"MOVE {steps} {rate}",
+                command,
                 "action",
             ):
                 message = (
@@ -457,7 +464,7 @@ class SyringeSerialNode(Node):
             else:
                 deadline = (
                     time.monotonic()
-                    + move_duration(steps, rate)
+                    + duration
                     + self.margin
                 )
 

@@ -1,6 +1,51 @@
-# Ramped syringe firmware
+# Syringe firmware
 
-## Working V3 sketch (recommended)
+## Push/retract cycles on Mega 2560 (V4)
+
+1. With the pump disconnected from power, close the syringe controller and
+   upload [the V4 sketch](../firmware/syringe_stepper_ramped_enable/syringe_stepper_ramped_enable.ino)
+   using the Arduino Mega 2560 board target. Close Serial Monitor.
+2. In a ROS 2 Jazzy terminal at the workspace root, rebuild and source the overlay.
+
+   ```bash
+   colcon build --symlink-install --packages-up-to syringe_interfaces syringe_controller surface_printing_gui
+   source install/setup.bash
+   ros2 run surface_printing_gui printing_gui
+   ```
+
+3. Launch the syringe controller in a physical session. Verify the log reports
+   `SYRINGE_STEPPER_RAMP_ENABLE_V4`. An older board can still run ordinary
+   dispense jobs. The new controller rejects cycles on V3 and DEMO_V1.
+4. Under **5 Syringe → Push / retract cycles**, check free travel on both sides
+   of the starting position. Start with one unloaded, low-rate cycle. Check
+   direction, return travel and the independent power stop before adding load.
+   This open-loop system counts pulses. Reversals can lose steps under load.
+   The electronic rate limit does not establish a usable motor speed.
+5. Use **Pump STOP** to interrupt. Closing a CLI client alone does not ensure
+   cancellation. The ROS service requests ESTOP and disables the driver.
+   A stopped train may end in the middle of either leg. Recheck position.
+
+For A = 10, B = 5 and N = 3 the plunger visits +10, +5, +15, +10, +20,
++15 relative to its initial position. Peak travel is +20 even though net
+travel is +15. A = B returns to the starting coordinate each cycle. B > A
+produces net retraction. These examples assume no missed steps or backlash.
+
+The manual ROS action `/syringe/cycle_plunger` takes positive integers
+`push_steps`, `retract_steps`, `cycles` and `step_rate_hz`. The controller
+applies the configured extrusion sign to A and sends one serial command
+`CYCLE <signed_A> <B> <N> <Hz>`. The board switches DIR after STEP falls and
+holds the new direction through the low half-period. No acceleration ramp or
+USB round trip occurs between legs. Feedback and DONE count all (A+B)×N
+pulses. Position is signed in driver coordinates. No automatic return follows.
+
+The rate is 1–5000 Hz subject to the controller's configured maximum. Nominal
+pulse time is limited to 100 s using whole microsecond half-periods rounded
+up. Serial handling and driver enable settling can increase elapsed time.
+Cycle mode has a 1.5 s communication watchdog and a 110 s wall-clock limit.
+Both STOP and ESTOP interrupt cycling immediately. The ramp, 20 s watchdog
+and stop behavior of MOVE and START are retained. Plan & Print is unchanged.
+
+## Existing V3 behavior retained in V4
 
 `firmware/syringe_stepper_ramped_enable/syringe_stepper_ramped_enable.ino`
 is based on the working sketch supplied by Safwan. Its pulse engine, 10 ms

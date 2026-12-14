@@ -15,6 +15,7 @@ import traceback
 
 from .commands import (Session, PlanGate, PLAN_MAX_AGE_SEC, MAX_DURATION_SEC,
                        action_outcome, auto_duration, budget_problems, bounded, convert, csv_lines, dispense, execution,
+                       cycle_pump, cycle_settings,
                        failure_reason, integer, number, path, plan, read_plan_info,
                        ros_run, stop_commands)
 from .processes import ProcessManager
@@ -845,13 +846,50 @@ class PrintingApp:
 
     def pump_page(self):
         p = self.pages['5  Syringe']
-        pump = self.card(p, 'Bounded syringe dispense / retract', 'Physical mode only. Counts estimate delivery; no '
-                         'encoder, pressure or cumulative stroke sensor is available. Negative volume retracts. '
-                         'The backend enforces ramp, pulse/time limits and exclusive access.')
+        pump = self.card(p, 'Manual syringe motion', 'Physical mode only. Steps are driver pulses. '
+                         'The pump has no encoder, pressure feedback or cumulative travel sensor.')
+        modes = ('Dispense / retract', 'Push / retract cycles')
+        mode = self.field(pump, 'pump_mode', 'Mode', modes[0], choices=modes)
         self.field(pump, 'pump_volume', 'Signed volume (mL)', '0.1', numeric=(-5, 5))
         self.field(pump, 'pump_flow', 'Flow magnitude (mL/min)', '1', numeric=(0.001, 5))
+        self.field(pump, 'cycle_a', 'Push A (steps)', '10', numeric=(1, 500000))
+        self.field(pump, 'cycle_b', 'Retract B (steps)', '5', numeric=(1, 500000))
+        self.field(pump, 'cycle_n', 'Complete cycles', '1', numeric=(1, 250000))
+        self.field(pump, 'cycle_hz', 'Pulse rate, both legs (Hz)', '100', numeric=(1, 5000))
+        self.pump_summary = tk.StringVar()
+        ttk.Label(pump, textvariable=self.pump_summary, style='Note.TLabel', wraplength=780,
+                  justify='left').grid(row=pump.grid_size()[1], column=0, columnspan=3, sticky='w', pady=6)
         self.checkbox(pump, 'I verified direction, free stroke, clear nozzle and independent pump power stop', self.pump_confirmed)
-        self.buttons(pump, [('Dispense / retract', self.dispense_pump), ('Pump STOP', lambda: self.request_stop(pump_only=True))])
+        start, _ = self.buttons(pump, [('Dispense / retract', self.dispense_pump),
+                                       ('Pump STOP', lambda: self.request_stop(pump_only=True))],
+                                primary=('Dispense / retract',))
+        regular = ('pump_volume', 'pump_flow')
+        self.cycle_fields = ('cycle_a', 'cycle_b', 'cycle_n', 'cycle_hz')
+
+        def refresh(*_):
+            self.pump_confirmed.set(False)
+            cycling = mode.get() == modes[1]
+            for key in regular + self.cycle_fields:
+                for widget in self.field_rows[key]:
+                    if (key in self.cycle_fields) == cycling:
+                        widget.grid()
+                    else:
+                        widget.grid_remove()
+            start.configure(text='Run cycles' if cycling else modes[0], state='normal')
+            if not cycling:
+                self.pump_summary.set('Ramped motion. A negative volume retracts the plunger.')
+                return
+            try:
+                _, summary = cycle_settings(*(self.get(k) for k in self.cycle_fields))
+            except ValueError as exc:
+                summary = str(exc)
+                start.configure(state='disabled')
+            self.pump_summary.set('V4 firmware required. Push A, retract B, repeat at fixed rate without ramping.'
+                                  ' Maximum 100 s. Start unloaded at low speed.\n' + summary)
+
+        for key in ('pump_mode',) + regular + self.cycle_fields:
+            self.variables[key].trace_add('write', refresh)
+        refresh()
         tool = self.card(p, 'Firmware and tool configuration', 'Use the firmware guide for serial tests/watchdog '
                          'controls. The console does not disable watchdogs or change calibration flags. Do not open '
                          'Serial Monitor while ROS owns the port. These reads stop by themselves after a few seconds.')
@@ -861,8 +899,13 @@ class PrintingApp:
                              lambda: self.diagnostic('TCP transform', ['ros2', 'run', 'tf2_ros', 'tf2_echo', 'tool0', 'probe_tcp'], 6))])
 
     def dispense_pump(self):
-        argv = dispense(self.session(), self.get('pump_volume'), self.get('pump_flow'), self.pump_confirmed.get())
-        self.run('Pump dispense', argv, kind='motion')
+        if self.get('pump_mode') == 'Push / retract cycles':
+            argv = cycle_pump(self.session(), *(self.get(k) for k in self.cycle_fields),
+                              acknowledged=self.pump_confirmed.get())
+            self.run('Pump cycles', argv, kind='motion')
+        else:
+            argv = dispense(self.session(), self.get('pump_volume'), self.get('pump_flow'), self.pump_confirmed.get())
+            self.run('Pump dispense', argv, kind='motion')
         self.pump_confirmed.set(False)
 
     def diagnostic(self, name, argv, seconds):
@@ -940,7 +983,7 @@ class PrintingApp:
                     self.sequence += 1
                     self.run(f'STOP request {self.sequence}', ['timeout', '--signal=INT', '--kill-after=2s', '8s', *argv], session=s, stop=True)
             for job in moving:
-                if not pump_only or job.name == 'Pump dispense':
+                if not pump_only or job.name in ('Pump dispense', 'Pump cycles'):
                     self.processes.interrupt(job.name)
             self.log('STOP', 'Requests sent; watch hardware and acknowledgements. Use physical stops if motion continues.', tag='warn')
         except (ValueError, OSError) as exc:

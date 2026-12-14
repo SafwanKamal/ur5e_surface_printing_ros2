@@ -3,6 +3,10 @@
 import threading
 import time
 
+from .cycles import V4
+
+STEPPER_PROTOCOLS = ("SYRINGE_STEPPER_RAMP_ENABLE_V3", V4)
+
 
 class SerialBackend:
     def __init__(
@@ -18,7 +22,7 @@ class SerialBackend:
         self.heartbeat_period = heartbeat_period
         self.status = status or (lambda line: None)
         self.protocol = protocol
-        self.feedback_timeout = 20.0 if protocol == "SYRINGE_STEPPER_RAMP_ENABLE_V3" else 1.0
+        self.feedback_timeout = 20.0 if protocol in STEPPER_PROTOCOLS else 1.0
 
         self.cv = threading.Condition(threading.RLock())
         self.command_lock = threading.Lock()
@@ -170,8 +174,8 @@ class SerialBackend:
             with self.cv:
                 if self.owner is not None or self.moving or self.fault:
                     return False
-            if self.protocol == "SYRINGE_STEPPER_RAMP_ENABLE_V3":
-                # V3 has a fixed 20-second watchdog and no WATCHDOG command.
+            if self.protocol in STEPPER_PROTOCOLS:
+                # V3/V4 have fixed watchdogs and no WATCHDOG command.
                 return True
             for command in ("WATCHDOG TIMEOUT 1500", "WATCHDOG ON"):
                 if not self._ack(command, "WATCHDOG"):
@@ -190,6 +194,8 @@ class SerialBackend:
                 ):
                     return False
 
+                self.feedback_timeout = (1.5 if command.startswith("CYCLE ") else
+                                         20.0 if self.protocol in STEPPER_PROTOCOLS else 1.0)
                 self.moving = True
                 self.last_rx = time.monotonic()
                 self.motion_started = time.monotonic()
@@ -248,8 +254,8 @@ class SerialBackend:
                 self.stops_pending -= 1
 
     def _stop_locked(self):
-        # V3 STOP means ramp-down (ACK STOPPING). ESTOP is its immediate stop.
-        command = "ESTOP" if self.protocol == "SYRINGE_STEPPER_RAMP_ENABLE_V3" else "STOP"
+        # V3/V4 STOP for ordinary motion means ramp-down (ACK STOPPING). ESTOP is its immediate stop.
+        command = "ESTOP" if self.protocol in STEPPER_PROTOCOLS else "STOP"
         acknowledged = self._ack(
             command,
             command,

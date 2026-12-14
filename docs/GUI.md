@@ -230,7 +230,11 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    its output (for example, the executor's `Demo aborted:` message).
 5. **Syringe:** send a small finite dispense/retract action after verifying stroke,
    direction and a clear nozzle. Pump launch/motion is disabled in mock mode.
-   Negative volume retracts. No continuous-flow/heartbeat-disable UI is exposed.
+   **Dispense / retract** uses signed mL and ramped motion. Negative volume retracts.
+   **Push / retract cycles** uses A push steps, B retract steps, a repeat count and
+   one fixed pulse rate for both legs. Review the preview before confirming.
+   [V4 firmware and rebuild instructions](SYRINGE_FIRMWARE.md) are required for cycles.
+   Neither manual mode changes the extrusion settings in Plan & Print.
 6. **Diagnostics:** inspect nodes/controllers/joints/topics or start the optional
    RealSense/PCL pipeline. Centroid/bounds do not perform object registration.
    Read-only commands (including `tf2_echo` and `topic echo --once`) stop by
@@ -301,7 +305,7 @@ hardware clients from other terminals.
 | Capability | GUI release 0.2 |
 |---|---|
 | Mock/real full-stack launch, calibration path, preflight | Included |
-| Finite syringe dispense/retract and STOP | Included |
+| Finite syringe dispense/retract, A/B cycles and STOP | Included |
 | Mesh inspect/prepare/largest-component/normalize | Included |
 | Raster generation/validation, aligned scaling, test saddle | Included |
 | Path designer: 13 parametric shapes, base plane + yaw/pitch/roll, live 3-view preview | Included |

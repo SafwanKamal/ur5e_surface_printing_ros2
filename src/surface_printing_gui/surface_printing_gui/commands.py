@@ -334,8 +334,10 @@ def action_outcome(name, lines):
     ``ros2 service call`` returns 0 when a Trigger answers success=False.
     """
     text = '\n'.join(ANSI.sub('', line) for line in lines)
-    if name == 'Pump dispense':
+    if name in ('Pump dispense', 'Pump cycles'):
         if 'Goal was rejected' in text:
+            if name == 'Pump cycles':
+                return 'cycle goal REJECTED — check V4 firmware, rate, controller status and 100 s limit'
             return 'pump goal was REJECTED (busy, faulted, or outside the 100 s / volume limits)'
         if 'Action server is not available' in text:
             return 'pump action server is not available (is the syringe controller running?)'
@@ -377,6 +379,33 @@ def dispense(session, volume, flow, acknowledged):
     return ['ros2', 'action', 'send_goal', '/syringe/dispense_volume',
             'syringe_interfaces/action/DispenseVolume',
             f'{{volume_ml: {volume}, flow_ml_per_min: {flow}}}', '--feedback']
+
+
+def cycle_settings(push, back, repeats, hz):
+    try:
+        from syringe_controller.cycles import cycle_profile
+    except ImportError as exc:
+        raise ValueError('Rebuild and source syringe_controller to use cycles') from exc
+    a, b, n, rate = [integer(value, label, 1, limit) for value, label, limit in (
+        (push, 'Push A', 500000), (back, 'Retract B', 500000),
+        (repeats, 'Cycles', 250000), (hz, 'Pulse rate', 5000))]
+    total, duration = cycle_profile(a, b, n, rate)
+    net = n * (a - b)
+    peak = a + max(0, (n - 1) * (a - b))
+    summary = (f'{total:,} pulses  •  {duration:.3f} s nominal  •  Net {net:+,} steps'
+               f'  •  Travel from start {min(0, net):+,} to {peak:+,} steps (push positive)')
+    return dict(push_steps=a, retract_steps=b, cycles=n, step_rate_hz=rate), summary
+
+
+def cycle_pump(session, push, back, repeats, hz, acknowledged):
+    if session.simulation:
+        raise ValueError('Pump motion is disabled in mock mode')
+    if not acknowledged:
+        raise ValueError('Verify direction and free travel over the entire cycle train')
+    settings, _ = cycle_settings(push, back, repeats, hz)
+    goal = ', '.join(f'{k}: {v}' for k, v in settings.items())
+    return ['ros2', 'action', 'send_goal', '/syringe/cycle_plunger',
+            'syringe_interfaces/action/CyclePlunger', '{' + goal + '}', '--feedback']
 
 
 def stop_commands():

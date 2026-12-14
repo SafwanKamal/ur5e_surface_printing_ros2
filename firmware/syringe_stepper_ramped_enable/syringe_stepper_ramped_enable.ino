@@ -29,7 +29,7 @@ constexpr size_t COMMAND_BUFFER_SIZE = 96;
 constexpr float START_RATE_HZ = 100.0f;
 constexpr float ACCEL_STEPS_PER_S2 = 1000.0f;
 constexpr unsigned long RAMP_UPDATE_US = 10000UL;  // Re-evaluate ramp at 100 Hz.
-enum class MotionMode { IDLE, CONTINUOUS, FINITE, STOPPING };
+enum class MotionMode { IDLE, CONTINUOUS, FINITE, CYCLE, STOPPING };
 MotionMode motion_mode = MotionMode::IDLE;
 char command_buffer[COMMAND_BUFFER_SIZE];
 size_t command_length = 0;
@@ -49,9 +49,15 @@ unsigned long target_rate_hz = 0;
 float actual_rate_hz = 0.0f;
 long commanded_move_steps = 0;
 long position_steps = 0;
+// Only CYCLE skips acceleration. Count both legs toward the finite total.
+unsigned long push_steps, retract_steps, leg_left, cycle_started_ms;
+bool pushing;
+constexpr unsigned long CYCLE_WATCHDOG_MS = 1500;
+constexpr unsigned long CYCLE_LIMIT_MS = 110000;
 const __FlashStringHelper* motionModeName() {
   switch (motion_mode) {
     case MotionMode::CONTINUOUS: return F("CONTINUOUS");
+    case MotionMode::CYCLE: return F("CYCLE");
     case MotionMode::FINITE: return F("FINITE");
     case MotionMode::STOPPING: return F("STOPPING");
     default: return F("IDLE");
@@ -159,6 +165,12 @@ void handleCommand(char* command) {
     return;
   }
   if (strcmp(name, "STOP") == 0) {
+    if (motion_mode == MotionMode::CYCLE) {
+      Serial.println(F("ACK STOP"));
+      stopMotion(true);
+      disableDriver();
+      return;
+    }
     if (motion_mode == MotionMode::IDLE) {
       Serial.println(F("ACK STOP"));
       Serial.print(F("STOPPED POS "));
@@ -174,6 +186,33 @@ void handleCommand(char* command) {
     if (motion_mode != MotionMode::IDLE) { Serial.println(F("ERROR BUSY")); return; }
     position_steps = 0;
     Serial.println(F("ACK ZERO"));
+    return;
+  }
+  if (strcmp(name, "CYCLE") == 0) {
+    long push, back, repeats, rate;
+    if (!parseLong(strtok(nullptr, " \t"), push) ||
+        !parseLong(strtok(nullptr, " \t"), back) ||
+        !parseLong(strtok(nullptr, " \t"), repeats) ||
+        !parseLong(strtok(nullptr, " \t"), rate) || strtok(nullptr, " \t") ||
+        !push || push == INT32_MIN || back <= 0 || repeats <= 0 || !validRate(rate)) {
+      Serial.println(F("ERROR BAD_CYCLE")); return;
+    }
+    if (motion_mode != MotionMode::IDLE) { Serial.println(F("ERROR BUSY")); return; }
+    // Divide before multiplying to reject overflow and runs over 100 s.
+    const unsigned long half_us = (500000UL + rate - 1) / rate;
+    const unsigned long pair = (unsigned long)labs(push) + (unsigned long)back;
+    if (pair > 50000000UL / half_us / (unsigned long)repeats) {
+      Serial.println(F("ERROR CYCLE_TOO_LONG")); return;
+    }
+    const unsigned long total = pair * repeats;
+    push_steps = leg_left = labs(push);
+    retract_steps = back;
+    pushing = true;
+    beginMotion(MotionMode::CYCLE, push > 0 ? 1 : -1, rate, total, total);
+    actual_rate_hz = rate;
+    half_period_us = half_us;
+    cycle_started_ms = millis();
+    Serial.println(F("ACK CYCLE"));
     return;
   }
   if (strcmp(name, "START") == 0) {
@@ -228,6 +267,7 @@ void readSerialCommands() {
   }
 }
 void serviceRamp() {
+  if (motion_mode == MotionMode::CYCLE) return;
   if (motion_mode == MotionMode::IDLE) return;
   const unsigned long now = micros();
   const unsigned long elapsed = now - last_ramp_us;
@@ -270,14 +310,27 @@ void serviceMotion() {
     digitalWrite(PULSE_PIN, HIGH);
     pulse_is_high = true;
     position_steps += direction_sign;
-    if (motion_mode == MotionMode::FINITE) {
+    if (motion_mode == MotionMode::CYCLE) --leg_left;
+    if (motion_mode == MotionMode::FINITE || motion_mode == MotionMode::CYCLE) {
       ++completed_move_steps;
       --remaining_steps;
       if (remaining_steps == 0) finish_after_falling_edge = true;
     }
   } else {
     setPulseLow();
-    updateHalfPeriod();
+    if (motion_mode == MotionMode::CYCLE) {
+      // Change DIR only after STEP falls. Keep a full LOW half-period
+      // before the next rising edge, even after delayed loop iterations.
+      if (!leg_left && remaining_steps) {
+        pushing = !pushing;
+        leg_left = pushing ? push_steps : retract_steps;
+        direction_sign = -direction_sign;
+        digitalWrite(DIRECTION_PIN, direction_sign > 0 ? HIGH : LOW);
+        last_edge_us = micros();
+      }
+    } else {
+      updateHalfPeriod();
+    }
     if (finish_after_falling_edge) {
       motion_mode = MotionMode::IDLE;
       target_rate_hz = 0;
@@ -292,18 +345,26 @@ void serviceMotion() {
   }
 }
 void serviceProgress() {
-  if (motion_mode != MotionMode::FINITE) return;
+  if (motion_mode != MotionMode::FINITE && motion_mode != MotionMode::CYCLE) return;
   unsigned long now = millis();
   if (now - last_progress_ms < PROGRESS_PERIOD_MS) return;
   last_progress_ms = now;
   Serial.print(F("PROGRESS "));
-  Serial.print(direction_sign * (long)completed_move_steps);
+  Serial.print(motion_mode == MotionMode::CYCLE ? (long)completed_move_steps :
+               direction_sign * (long)completed_move_steps);
   Serial.print(F(" OF "));
   Serial.println(commanded_move_steps);
 }
 void serviceWatchdog() {
   if (motion_mode == MotionMode::IDLE) return;
-  if (millis() - last_heartbeat_ms <= WATCHDOG_TIMEOUT_MS) return;
+  const bool cycling = motion_mode == MotionMode::CYCLE;
+  if (cycling && millis() - cycle_started_ms >= CYCLE_LIMIT_MS) {
+    stopMotion(false);
+    disableDriver();
+    Serial.println(F("FAULT CYCLE_TIMEOUT"));
+    return;
+  }
+  if (millis() - last_heartbeat_ms <= (cycling ? CYCLE_WATCHDOG_MS : WATCHDOG_TIMEOUT_MS)) return;
   stopMotion(false);  // Safety: watchdog stop is immediate, NOT ramped.
   disableDriver();
   Serial.println(F("FAULT WATCHDOG"));
@@ -321,7 +382,7 @@ void setup() {
   setPulseLow();
   Serial.begin(BAUD_RATE);
   delay(300);
-  Serial.println(F("READY SYRINGE_STEPPER_RAMP_ENABLE_V3"));
+  Serial.println(F("READY SYRINGE_STEPPER_RAMP_ENABLE_V4"));
   printStatus();
 }
 void loop() {

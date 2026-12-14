@@ -8,7 +8,7 @@ void send(const char* text) {char line[100];strcpy(line,text);handleCommand(line
 void reset() {fake_us=0;motion_mode=MotionMode::IDLE;position_steps=0;
   driver_enabled=false;Serial.output.clear();setup();}
 int main() {
-  reset();assert(Serial.output.find("READY SYRINGE_STEPPER_RAMP_ENABLE_V3")!=std::string::npos);
+  reset();assert(Serial.output.find("READY SYRINGE_STEPPER_RAMP_ENABLE_V4")!=std::string::npos);
   for(long steps : {-2000L,4000L}) {
     reset();std::string cmd="MOVE "+std::to_string(steps)+" 200";send(cmd.c_str());
     assert(actual_rate_hz==100 && driver_enabled && pins[ENABLE_PIN]==LOW);
@@ -33,5 +33,42 @@ int main() {
   assert(Serial.output.find("FAULT WATCHDOG")!=std::string::npos);
   reset();send("MOVE 2000001 200");assert(motion_mode==MotionMode::FINITE);send("ESTOP");
   reset();send("MOVE 2147483648 200");assert(motion_mode==MotionMode::IDLE);
-  std::cout<<"Working V3 counts, ramp, enable, STOP/ESTOP and watchdog checks passed (host shim)\n";
+  for (const char *bad : {"CYCLE 0 2 3 100", "CYCLE 1 -1 3 100", "CYCLE 1 1 0 100",
+        "CYCLE 1 2 3 5001", "CYCLE 1 2 3 0", "CYCLE -2147483648 1 1 1",
+        "CYCLE 2147483647 2147483647 2147483647 5000", "CYCLE 100 1 1 1",
+        "CYCLE 1 2 3", "CYCLE -2 3 4 100 junk"}) {
+    reset(); send(bad);
+    assert(motion_mode==MotionMode::IDLE && !driver_enabled);
+    assert(Serial.output.find("ERROR")!=std::string::npos);
+  }
+  for (int sign : {-1, 1}) for (int a : {1,3}) for (int b : {1,2,4}) {
+    reset();
+    std::string cmd="CYCLE "+std::to_string(sign*a)+" "+std::to_string(b)+" 10 375";
+    send(cmd.c_str());
+    assert(Serial.output.find("ACK CYCLE")!=std::string::npos);
+    assert(half_period_us==1334);
+    int total=10*(a+b);
+    for (int i=0; i<total; ++i) {
+      int dir=i%(a+b)<a ? sign : -sign;
+      assert(!pulse_is_high && pins[DIRECTION_PIN]==(dir>0?HIGH:LOW));
+      fake_us+=half_period_us-1;loop();assert(!pulse_is_high);
+      fake_us++;loop();assert(pulse_is_high && actual_rate_hz==375);
+      assert(pins[DIRECTION_PIN]==(dir>0?HIGH:LOW));
+      fake_us+=half_period_us;loop();
+    }
+    assert(!pulse_is_high && motion_mode==MotionMode::IDLE);
+    assert(position_steps==sign*10*(a-b) && completed_move_steps==(unsigned long)total);
+    assert(Serial.output.find("DONE "+std::to_string(total)+" POS ")!=std::string::npos);
+    send("MOVE -10 375"); assert(actual_rate_hz==100);send("ESTOP");
+  }
+  for (const char *stop : {"STOP","ESTOP"}) {
+    reset();send("CYCLE -1 2 3 500");fake_us+=1000;loop();assert(pulse_is_high);
+    send(stop);fake_us+=100000;loop();
+    assert(!pulse_is_high && !driver_enabled && position_steps==-1 && motion_mode==MotionMode::IDLE);
+  }
+  reset();send("CYCLE -2 1 100 100");fake_us+=1600000;loop();
+  assert(!driver_enabled && Serial.output.find("FAULT WATCHDOG")!=std::string::npos);
+  reset();send("CYCLE -2 1 100 100");fake_us+=110000000;send("PING");loop();
+  assert(!driver_enabled && Serial.output.find("FAULT CYCLE_TIMEOUT")!=std::string::npos);
+  std::cout<<"V4 cycles and legacy counts, ramp, enable, STOP/ESTOP and watchdog checks passed (host shim)\n";
 }

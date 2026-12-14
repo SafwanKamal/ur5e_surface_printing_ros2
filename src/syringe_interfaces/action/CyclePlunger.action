@@ -1,0 +1,12 @@
+# Magnitudes in driver pulses. The controller applies the extrusion sign.
+uint32 push_steps
+uint32 retract_steps
+uint32 cycles
+uint32 step_rate_hz
+---
+bool success
+# Total emitted pulses, including retraction.
+int32 steps_completed
+string message
+---
+int32 steps_completed

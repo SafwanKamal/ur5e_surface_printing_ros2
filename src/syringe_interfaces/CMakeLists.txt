@@ -9,6 +9,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SetExtrusion.srv"
   "srv/SetFlow.srv"
   "action/MovePlunger.action"
+  "action/CyclePlunger.action"
   "action/DispenseVolume.action"
 )
 

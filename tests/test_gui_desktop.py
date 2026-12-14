@@ -9,10 +9,43 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'src/surface_printing_gui'))
+sys.path.insert(0, str(ROOT/'src/syringe_controller'))
 
 
 @unittest.skipUnless(os.environ.get('DISPLAY'), 'Requires a desktop/virtual X display')
 class DesktopSmoke(unittest.TestCase):
+    def test_syringe_mode_switch_and_preview(self):
+        import tkinter as tk
+        from surface_printing_gui.app import PrintingApp
+        with tempfile.TemporaryDirectory() as folder:
+            root = tk.Tk()
+            self.addCleanup(self.destroy_root, root)
+            app = PrintingApp(root, folder, folder)
+            app.notebook.select(4)
+            root.update()
+            self.assertTrue(app.entries['pump_volume'].winfo_ismapped())
+            app.variables['pump_mode'].set('Push / retract cycles')
+            app.variables['cycle_n'].set('3')
+            root.update()
+            self.assertFalse(app.entries['pump_volume'].winfo_ismapped())
+            self.assertTrue(app.entries['cycle_a'].winfo_ismapped())
+            self.assertIn('Net +15', app.pump_summary.get())
+            self.assertIn('to +20', app.pump_summary.get())
+            app.pump_confirmed.set(True)
+            app.variables['cycle_b'].set('12')
+            self.assertFalse(app.pump_confirmed.get())
+            self.assertIn('-6 to +10', app.pump_summary.get())
+            app.variables['mode'].set('physical')
+            app.pump_confirmed.set(True)
+            with patch.object(app, 'run') as run:
+                app.dispense_pump()
+                self.assertIn('/syringe/cycle_plunger', run.call_args.args[1])
+                self.assertFalse(app.pump_confirmed.get())
+                app.variables['pump_mode'].set('Dispense / retract')
+                app.pump_confirmed.set(True)
+                app.dispense_pump()
+                self.assertIn('/syringe/dispense_volume', run.call_args.args[1])
+
     def test_tabs_plan_gate_changed_file_and_original_domain_stop(self):
         import tkinter as tk
         from surface_printing_gui.app import PrintingApp
