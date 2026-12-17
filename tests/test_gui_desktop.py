@@ -46,6 +46,21 @@ class DesktopSmoke(unittest.TestCase):
                 app.dispense_pump()
                 self.assertIn('/syringe/move_plunger', run.call_args.args[1])
 
+                app.variables['pump_basis'].set('Time')
+                root.update()
+                self.assertTrue(app.entries['pump_seconds'].winfo_ismapped())
+                self.assertFalse(app.entries['pump_steps'].winfo_ismapped())
+                self.assertIn('-190 steps', app.pump_summary.get())
+                app.pump_confirmed.set(True)
+                app.variables['pump_direction'].set('Retract')
+                self.assertFalse(app.pump_confirmed.get())
+                app.variables['pump_seconds'].set('2.5')
+                app.pump_confirmed.set(True)
+                app.dispense_pump()
+                self.assertIn('{steps: 490, step_rate_hz: 200.0}', run.call_args.args[1])
+                app.variables['pump_basis'].set('Steps')
+                self.assertEqual(app.manual_steps(), '-10')
+
             app.notebook.select(3)
             plan = Path(folder)/'planned.yaml'
             plan.write_text('duration_sec: 150')

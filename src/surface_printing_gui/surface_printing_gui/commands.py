@@ -358,6 +358,30 @@ def convert(source, output, xyz, rpy):
             '--rpy-deg', *[str(number(v, 'Object rotation')) for v in rpy]]
 
 
+def timed_steps(seconds, hz, direction):
+    """Integrate the nominal symmetric MOVE ramp and round to a whole pulse."""
+    try:
+        from syringe_controller.motion_profile import START_RATE_HZ, ACCEL_PULSES_S2, move_duration
+    except ImportError as exc:
+        raise ValueError('Build and source syringe_controller to use timed moves') from exc
+    duration = number(seconds, 'Duration (s)', 0, 1000)
+    rate = integer(hz, 'Pulse frequency', 1, 5000)
+    if direction not in ('Push', 'Retract'):
+        raise ValueError('Choose Push or Retract')
+    start = min(rate, START_RATE_HZ)
+    ramp = min(duration / 2, (rate - start) / ACCEL_PULSES_S2)
+    count = math.floor(start * duration + ACCEL_PULSES_S2 * ramp * (duration - ramp) + 0.5)
+    if not count:
+        raise ValueError('Duration too short for one step at this rate')
+    if count > 500000:
+        raise ValueError('Move exceeds 500,000 steps. Reduce duration or frequency.')
+    # Near 1000 s the controller rounds each plateau interval up to whole µs.
+    excess = move_duration(count, rate) - 1000
+    if excess > 0:
+        count -= math.ceil(excess * 1_000_000 / math.ceil(1_000_000 / rate))
+    return -count if direction == 'Push' else count
+
+
 def dispense(session, steps, hz, acknowledged):
     if session.simulation:
         raise ValueError('Pump motion is disabled in mock mode')

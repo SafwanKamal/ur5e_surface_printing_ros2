@@ -233,7 +233,11 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    even partway through a cycle. Use [V5 or newer firmware](SYRINGE_FIRMWARE.md).
 5. **Syringe:** send a small finite dispense/retract action after verifying stroke,
    direction and a clear nozzle. Pump launch/motion is disabled in mock mode.
-   **Dispense / retract** uses signed motor steps and Hz. With the lab wiring, negative steps push and positive steps retract. Verify direction unloaded.
+   **Dispense / retract** defaults to **Steps**. Choose **Time** to enter seconds,
+   direction and Hz. The preview converts the duration to signed steps, including
+   both ramps. Timing is approximate. Short moves may never reach the selected Hz.
+   The limits are 1000 s and 500,000 steps. Verify free travel before confirming.
+   With the lab wiring, negative steps push and positive steps retract. Verify direction unloaded.
    **Push / retract cycles** uses A push steps, B retract steps, a repeat count and
    one fixed pulse rate for both legs. Review the preview before confirming.
    [V4 or newer firmware and rebuild instructions](SYRINGE_FIRMWARE.md) are required for cycles.

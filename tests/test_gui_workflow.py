@@ -8,7 +8,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src/surface_printing_gui'))
-from surface_printing_gui.commands import Session, PlanGate, capture, dispense, execution, convert
+sys.path.insert(0, str(ROOT / 'src/syringe_controller'))
+from surface_printing_gui.commands import timed_steps, Session, PlanGate, capture, dispense, execution, convert
 from surface_printing_gui.processes import ProcessManager
 
 
@@ -21,6 +22,20 @@ class GUIWorkflow(unittest.TestCase):
         self.physical = Session('physical', 77, str(self.root))
         self.plan = self.root / 'plan.yaml'
         self.plan.write_text('test plan fixture')
+
+    def test_timed_moves(self):
+        from syringe_controller.motion_profile import move_duration
+        self.assertEqual(timed_steps('2.5', 80, 'Push'), -200)
+        self.assertEqual(timed_steps(1, 200, 'Retract'), 190)
+        self.assertEqual(timed_steps(0.2, 500, 'Push'), -30)
+        self.assertEqual(timed_steps(1000, 1, 'Push'), -1000)
+        steps = timed_steps(1000, 175, 'Push')
+        self.assertLessEqual(move_duration(steps, 175), 1000)
+        self.assertGreater(move_duration(steps - 1, 175), 1000)
+        for duration, rate in [(0, 200), (0.01, 1), (1001, 1), (1000, 1000),
+                               ('nan', 100), (1, 0), (1, 5001), (1, 100.5)]:
+            with self.assertRaises(ValueError):
+                timed_steps(duration, rate, 'Push')
 
     def test_default_mock_cannot_extrude_or_dispense(self):
         with self.assertRaises(ValueError):

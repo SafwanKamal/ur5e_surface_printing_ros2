@@ -15,7 +15,7 @@ import traceback
 
 from .commands import (Session, PlanGate, PLAN_MAX_AGE_SEC, MAX_DURATION_SEC,
                        action_outcome, auto_duration, budget_problems, bounded, convert, csv_lines, dispense, execution,
-                       cycle_pump, cycle_settings,
+                       cycle_pump, cycle_settings, timed_steps,
                        failure_reason, integer, number, path, plan, read_plan_info,
                        ros_run, stop_commands)
 from .processes import ProcessManager
@@ -872,6 +872,9 @@ class PrintingApp:
                          'The pump has no encoder, pressure feedback or cumulative travel sensor.')
         modes = ('Dispense / retract', 'Push / retract cycles')
         mode = self.field(pump, 'pump_mode', 'Mode', modes[0], choices=modes)
+        basis = self.field(pump, 'pump_basis', 'Set by', 'Steps', choices=('Steps', 'Time'))
+        self.field(pump, 'pump_direction', 'Direction', 'Push', choices=('Push', 'Retract'))
+        self.field(pump, 'pump_seconds', 'Duration (s)', '1', numeric=(0, 1000))
         self.field(pump, 'pump_steps', 'Signed motor steps', '-10', numeric=(-500000, 500000, True))
         self.field(pump, 'pump_hz', 'Pulse frequency (Hz)', '200', numeric=(1, 5000, True))
         self.field(pump, 'cycle_a', 'Push A (steps)', '10', numeric=(1, 500000))
@@ -885,21 +888,33 @@ class PrintingApp:
         start, _ = self.buttons(pump, [('Dispense / retract', self.dispense_pump),
                                        ('Pump STOP', lambda: self.request_stop(pump_only=True))],
                                 primary=('Dispense / retract',))
-        regular = ('pump_steps', 'pump_hz')
+        regular = ('pump_basis', 'pump_hz')
+        timed = ('pump_direction', 'pump_seconds')
+        manual = regular + timed + ('pump_steps',)
         self.cycle_fields = ('cycle_a', 'cycle_b', 'cycle_n', 'cycle_hz')
 
         def refresh(*_):
             self.pump_confirmed.set(False)
             cycling = mode.get() == modes[1]
-            for key in regular + self.cycle_fields:
+            visible = self.cycle_fields if cycling else regular + (timed if basis.get() == 'Time' else ('pump_steps',))
+            for key in manual + self.cycle_fields:
                 for widget in self.field_rows[key]:
-                    if (key in self.cycle_fields) == cycling:
+                    if key in visible:
                         widget.grid()
                     else:
                         widget.grid_remove()
             start.configure(text='Run cycles' if cycling else modes[0], state='normal')
             if not cycling:
-                self.pump_summary.set('Ramped motion, up to 1000 s. With the lab wiring, negative steps push and positive steps retract.')
+                if basis.get() == 'Steps':
+                    self.pump_summary.set('Ramped motion, up to 1000 s. With the lab wiring, negative steps push and positive steps retract.')
+                    return
+                try:
+                    steps = self.manual_steps()
+                    self.pump_summary.set(f'{steps:+,} steps • Approximate duration including ramps (max 1000 s). '
+                                          'Short moves may not reach the selected frequency.')
+                except ValueError as exc:
+                    self.pump_summary.set(str(exc))
+                    start.configure(state='disabled')
                 return
             try:
                 _, summary = cycle_settings(*(self.get(k) for k in self.cycle_fields))
@@ -909,7 +924,7 @@ class PrintingApp:
             self.pump_summary.set('V4+ firmware required. Push A, retract B, repeat at fixed rate without ramping.'
                                   ' Maximum 1000 s on V6, 100 s on V4/V5. Start unloaded at low speed.\n' + summary)
 
-        for key in ('pump_mode',) + regular + self.cycle_fields:
+        for key in ('pump_mode',) + manual + self.cycle_fields:
             self.variables[key].trace_add('write', refresh)
         refresh()
         tool = self.card(p, 'Firmware and tool configuration', 'Use the firmware guide for serial tests/watchdog '
@@ -920,13 +935,18 @@ class PrintingApp:
                             ('Inspect tool0 > tip TF',
                              lambda: self.diagnostic('TCP transform', ['ros2', 'run', 'tf2_ros', 'tf2_echo', 'tool0', 'probe_tcp'], 6))])
 
+    def manual_steps(self):
+        if self.get('pump_basis') == 'Time':
+            return timed_steps(self.get('pump_seconds'), self.get('pump_hz'), self.get('pump_direction'))
+        return self.get('pump_steps')
+
     def dispense_pump(self):
         if self.get('pump_mode') == 'Push / retract cycles':
             argv = cycle_pump(self.session(), *(self.get(k) for k in self.cycle_fields),
                               acknowledged=self.pump_confirmed.get())
             self.run('Pump cycles', argv, kind='motion')
         else:
-            argv = dispense(self.session(), self.get('pump_steps'), self.get('pump_hz'), self.pump_confirmed.get())
+            argv = dispense(self.session(), self.manual_steps(), self.get('pump_hz'), self.pump_confirmed.get())
             self.run('Pump dispense', argv, kind='motion')
         self.pump_confirmed.set(False)
 
