@@ -230,13 +230,13 @@ robot startup position. Tip height is relative to world Z=0, not a measured tabl
    its output (for example, the executor's `Demo aborted:` message).
    Under **Extrusion mode** choose Continuous or **Push / retract cycles**.
    Cyclic prints use A, B and frequency only. The path ending stops the pump,
-   even partway through a cycle. Use [V5 firmware](SYRINGE_FIRMWARE.md).
+   even partway through a cycle. Use [V5 or newer firmware](SYRINGE_FIRMWARE.md).
 5. **Syringe:** send a small finite dispense/retract action after verifying stroke,
    direction and a clear nozzle. Pump launch/motion is disabled in mock mode.
    **Dispense / retract** uses signed motor steps and Hz. With the lab wiring, negative steps push and positive steps retract. Verify direction unloaded.
    **Push / retract cycles** uses A push steps, B retract steps, a repeat count and
    one fixed pulse rate for both legs. Review the preview before confirming.
-   [V4 or V5 firmware and rebuild instructions](SYRINGE_FIRMWARE.md) are required for cycles.
+   [V4 or newer firmware and rebuild instructions](SYRINGE_FIRMWARE.md) are required for cycles.
    Neither manual mode changes the extrusion settings in Plan & Print.
 6. **Diagnostics:** inspect nodes/controllers/joints/topics or start the optional
    RealSense/PCL pipeline. Centroid/bounds do not perform object registration.

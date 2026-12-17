@@ -619,7 +619,7 @@ class PrintingApp:
         self.field(right, 'print_b', 'Retract B (steps)', '5', numeric=(1, 500000, True))
         self.field(right, 'step_rate_hz', 'Pulse frequency (Hz)', '200', numeric=(1, 5000, True))
         self.cycle_note = ttk.Label(right, style='Note.TLabel', wraplength=470,
-                                    text='V5 • Repeats during motion. Stops mid-cycle if needed. '
+                                    text='V5+ • Repeats during motion. Stops mid-cycle if needed. '
                                          'Use A > B for net extrusion.')
         self.cycle_note.grid(row=right.grid_size()[1], column=0, columnspan=3, sticky='w')
         self.field(right, 'max_pulses', 'Pulse budget (0 = no count cap)', '0', numeric=(0, 2147483647, True))
@@ -899,15 +899,15 @@ class PrintingApp:
                         widget.grid_remove()
             start.configure(text='Run cycles' if cycling else modes[0], state='normal')
             if not cycling:
-                self.pump_summary.set('Ramped motion. With the lab wiring, negative steps push and positive steps retract.')
+                self.pump_summary.set('Ramped motion, up to 1000 s. With the lab wiring, negative steps push and positive steps retract.')
                 return
             try:
                 _, summary = cycle_settings(*(self.get(k) for k in self.cycle_fields))
             except ValueError as exc:
                 summary = str(exc)
                 start.configure(state='disabled')
-            self.pump_summary.set('V4 or V5 firmware required. Push A, retract B, repeat at fixed rate without ramping.'
-                                  ' Maximum 100 s. Start unloaded at low speed.\n' + summary)
+            self.pump_summary.set('V4+ firmware required. Push A, retract B, repeat at fixed rate without ramping.'
+                                  ' Maximum 1000 s on V6, 100 s on V4/V5. Start unloaded at low speed.\n' + summary)
 
         for key in ('pump_mode',) + regular + self.cycle_fields:
             self.variables[key].trace_add('write', refresh)

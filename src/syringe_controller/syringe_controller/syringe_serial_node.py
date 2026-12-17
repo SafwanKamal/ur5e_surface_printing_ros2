@@ -35,7 +35,7 @@ from syringe_interfaces.srv import (
     SetFlow,
 )
 
-from .cycles import V4, V5, cycle_command
+from .cycles import V4, V5, V6, MANUAL_LIMIT_S, cycle_command
 from .calibration import Calibration
 from .serial_backend import SerialBackend
 from .motion_profile import move_duration
@@ -132,7 +132,8 @@ class SyringeSerialNode(Node):
 
                     if line.strip() in (b"READY SYRINGE_DEMO_V1",
                                         b"READY SYRINGE_STEPPER_RAMP_ENABLE_V3",
-                                        f"READY {V4}".encode(), f"READY {V5}".encode()):
+                                        f"READY {V4}".encode(), f"READY {V5}".encode(),
+                                        f"READY {V6}".encode()):
                         protocol = line.strip().decode().split()[1]
                         ready = True
 
@@ -146,7 +147,7 @@ class SyringeSerialNode(Node):
                     "Arduino did not send a supported READY banner; "
                     "close Serial Monitor/other controllers, check USB, "
                     "then reset the Mega while this launch is waiting. "
-                    "Supported firmware: stepper V5, V4, V3 and DEMO_V1"
+                    "Supported firmware: stepper V6, V5, V4, V3 and DEMO_V1"
                 )
 
             self.backend = SerialBackend(
@@ -303,8 +304,8 @@ class SyringeSerialNode(Node):
 
     def _cyclic(self, request, response):
         try:
-            if self.backend.protocol != V5:
-                raise ValueError("Cyclic printing requires Mega V5 firmware")
+            if self.backend.protocol not in (V5, V6):
+                raise ValueError("Cyclic printing requires Mega V5 or newer firmware")
             a, b = request.push_steps, request.retract_steps
             if not (1 <= a <= 500000 and 1 <= b <= 500000 and
                     1 <= request.timeout_ms <= 3600000 and 1 <= request.step_rate_hz <= 5000):
@@ -430,8 +431,9 @@ class SyringeSerialNode(Node):
             )
 
         duration = move_duration(steps, rate)
-        if duration > 100.0:
-            raise ValueError("Move exceeds the 100-second run-time limit")
+        limit = 100 if kind is DispenseVolume or self.backend.protocol == "SYRINGE_DEMO_V1" else MANUAL_LIMIT_S
+        if duration > limit:
+            raise ValueError(f"Move exceeds the {limit}-second run-time limit")
         return f"MOVE {steps} {rate}", steps, duration, effective
 
     def _goal(self, goal, kind):

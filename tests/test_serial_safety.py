@@ -66,6 +66,19 @@ class SerialSafety(unittest.TestCase):
         self.assertFalse(self.backend.snapshot()['moving'])
         self.assertIn('STOP',self.port.commands)
 
+    def test_stepper_manual_timeout(self):
+        backend = SerialBackend(Port(), ack_timeout=.08, heartbeat_period=.02,
+                                protocol='SYRINGE_STEPPER_RAMP_ENABLE_V5')
+        self.addCleanup(backend.close)
+        self.assertTrue(backend.reserve('action'))
+        self.assertTrue(backend.start('MOVE -1000 1','action'))
+        backend.motion_started=time.monotonic()-999
+        time.sleep(.08)
+        self.assertTrue(backend.snapshot()['moving'])
+        backend.motion_started=time.monotonic()-1011
+        time.sleep(.08)
+        self.assertIn('Host maximum run time exceeded',backend.snapshot()['fault'])
+
     def test_unleased_motion_retains_host_timeout(self):
         self.assertTrue(self.backend.reserve('action'))
         self.assertTrue(self.backend.start('MOVE -2000 275','action'))

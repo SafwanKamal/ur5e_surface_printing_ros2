@@ -197,8 +197,8 @@ ros2 service call /syringe/set_extrusion syringe_interfaces/srv/SetExtrusion \
 ros2 service call /syringe/stop std_srvs/srv/Trigger '{}'
 ```
 
-Finite host goals are capped at 100 s; firmware commands at 3000 pulses/120 s.
-Defaults include 0.2 s host PINGs and a 1.5 s serial-heartbeat deadline. Faults
+Manual plunger moves allow 1000 s on V3–V6. Manual cycles allow 1000 s on V6 and 100 s on V4–V5.
+Host PINGs run every 0.2 s. V6 watchdogs allow 1.5 s for cycles and 20 s for regular moves. Faults
 latch: inspect the cause, reset the Mega and restart ROS. There is no automatic
 homing/recovery. Complete manual serial command table, including `WATCHDOG OFF`,
 `RAMP_STOP`, `STATUS`, `ESTOP`: [SYRINGE_FIRMWARE.md](SYRINGE_FIRMWARE.md).

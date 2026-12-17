@@ -3,9 +3,9 @@
 import threading
 import time
 
-from .cycles import V4, V5
+from .cycles import V4, V5, V6, MANUAL_LIMIT_S
 
-STEPPER_PROTOCOLS = ("SYRINGE_STEPPER_RAMP_ENABLE_V3", V4, V5)
+STEPPER_PROTOCOLS = ("SYRINGE_STEPPER_RAMP_ENABLE_V3", V4, V5, V6)
 
 
 class SerialBackend:
@@ -22,6 +22,7 @@ class SerialBackend:
         self.heartbeat_period = heartbeat_period
         self.status = status or (lambda line: None)
         self.protocol = protocol
+        self.motion_limit = MANUAL_LIMIT_S + 10 if protocol in STEPPER_PROTOCOLS else 110
         self.feedback_timeout = 20.0 if protocol in STEPPER_PROTOCOLS else 1.0
 
         self.cv = threading.Condition(threading.RLock())
@@ -175,7 +176,7 @@ class SerialBackend:
                 if self.owner is not None or self.moving or self.fault:
                     return False
             if self.protocol in STEPPER_PROTOCOLS:
-                # V3–V5 have fixed watchdogs and no WATCHDOG command.
+                # V3–V6 have fixed watchdogs and no WATCHDOG command.
                 return True
             for command in ("WATCHDOG TIMEOUT 1500", "WATCHDOG ON"):
                 if not self._ack(command, "WATCHDOG"):
@@ -254,7 +255,7 @@ class SerialBackend:
                 self.stops_pending -= 1
 
     def _stop_locked(self):
-        # V3–V5 STOP for ordinary motion means ramp-down (ACK STOPPING). ESTOP is its immediate stop.
+        # V3–V6 STOP for ordinary motion means ramp-down (ACK STOPPING). ESTOP is its immediate stop.
         command = "ESTOP" if self.protocol in STEPPER_PROTOCOLS else "STOP"
         acknowledged = self._ack(
             command,
@@ -395,8 +396,8 @@ class SerialBackend:
                     self.fail("Firmware feedback lost; relaunch required")
                     self.stop()
                 # Leased flow is bounded by renewable keepalives and the print
-                # executor's configured duration, rather than a fixed 110s cap.
-                elif not leased_flow and time.monotonic() - self.motion_started >= 110.0:
+                # executor's configured duration, rather than the manual motion timeout.
+                elif not leased_flow and time.monotonic() - self.motion_started >= self.motion_limit:
                     self.fail("Host maximum run time exceeded")
                     self.stop()
                 else:

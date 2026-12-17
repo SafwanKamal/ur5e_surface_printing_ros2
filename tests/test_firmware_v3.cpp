@@ -8,7 +8,7 @@ void send(const char* text) {char line[100];strcpy(line,text);handleCommand(line
 void reset() {fake_us=0;motion_mode=MotionMode::IDLE;position_steps=0;
   driver_enabled=false;Serial.output.clear();setup();}
 int main() {
-  reset();assert(Serial.output.find("READY SYRINGE_STEPPER_RAMP_ENABLE_V5")!=std::string::npos);
+  reset();assert(Serial.output.find("READY SYRINGE_STEPPER_RAMP_ENABLE_V6")!=std::string::npos);
   for(long steps : {-2000L,4000L}) {
     reset();std::string cmd="MOVE "+std::to_string(steps)+" 200";send(cmd.c_str());
     assert(actual_rate_hz==100 && driver_enabled && pins[ENABLE_PIN]==LOW);
@@ -35,7 +35,7 @@ int main() {
   reset();send("MOVE 2147483648 200");assert(motion_mode==MotionMode::IDLE);
   for (const char *bad : {"CYCLE 0 2 3 100", "CYCLE 1 -1 3 100", "CYCLE 1 1 0 100",
         "CYCLE 1 2 3 5001", "CYCLE 1 2 3 0", "CYCLE -2147483648 1 1 1",
-        "CYCLE 2147483647 2147483647 2147483647 5000", "CYCLE 100 1 1 1",
+        "CYCLE 2147483647 2147483647 2147483647 5000", "CYCLE 1000 1 1 1",
         "CYCLE 1 2 3", "CYCLE -2 3 4 100 junk"}) {
     reset(); send(bad);
     assert(motion_mode==MotionMode::IDLE && !driver_enabled);
@@ -68,9 +68,13 @@ int main() {
   }
   reset();send("CYCLE -2 1 100 100");fake_us+=1600000;loop();
   assert(!driver_enabled && Serial.output.find("FAULT WATCHDOG")!=std::string::npos);
-  reset();send("CYCLE -2 1 100 100");fake_us+=110000000;send("PING");loop();
+  reset();send("CYCLE -2 1 100 100");fake_us+=1010000000UL;send("PING");loop();
   assert(!driver_enabled && Serial.output.find("FAULT CYCLE_TIMEOUT")!=std::string::npos);
-  // A leased print can outlast the manual cap and end in either leg.
+  reset();send("CYCLE -1 1 500 1");
+  for (int i=0;i<2000;i++) {fake_us+=500000;send("PING");loop();}
+  assert(motion_mode==MotionMode::IDLE && completed_move_steps==1000 && position_steps==0);
+  assert(Serial.output.find("DONE 1000")!=std::string::npos);
+  // A leased print can end in either leg.
   reset();send("CYCLE_RUN -3 2 125000 200");
   assert(Serial.output.find("ACK CYCLE_RUN")!=std::string::npos);
   for(int i=0;i<24004;++i) {
@@ -87,5 +91,5 @@ int main() {
   reset();send("CYCLE_RUN 5 3 3000 200");fake_us+=3000000;send("PING");loop();
   assert(!driver_enabled && Serial.output.find("FAULT CYCLE_TIMEOUT")!=std::string::npos);
   reset();send("CYCLE_RUN 1 1 3600001 100");assert(!driver_enabled);
-  std::cout<<"V5 cycles and legacy counts, ramp, enable, STOP/ESTOP and watchdog checks passed (host shim)\n";
+  std::cout<<"V6 cycles and legacy counts, ramp, enable, STOP/ESTOP and watchdog checks passed (host shim)\n";
 }

@@ -43,11 +43,12 @@ class GUIWorkflow(unittest.TestCase):
             dispense(self.physical, -10, 200, False)
 
     def test_manual_pulse_units(self):
+        self.assertIn("/syringe/move_plunger", dispense(self.physical, -1000, 1, True))
         for steps in (-10, 10):
             args = dispense(self.physical, steps, 175, True)
             self.assertIn('/syringe/move_plunger', args)
             self.assertIn(f'{{steps: {steps}, step_rate_hz: 175.0}}', args)
-        for steps, hz in [(0, 200), (10, 0), (10, 0.5), (1000, 1), (1.5, 100)]:
+        for steps, hz in [(0, 200), (10, 0), (10, 0.5), (1001, 1), (1.5, 100)]:
             with self.assertRaises(ValueError):
                 dispense(self.physical, steps, hz, True)
 

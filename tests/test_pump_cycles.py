@@ -16,7 +16,7 @@ for package in ('syringe_controller', 'surface_printing_gui'):
 
 from test_serial_safety import Port
 from syringe_controller.calibration import Calibration
-from syringe_controller.cycles import V4, V5, cycle_command, cycle_profile
+from syringe_controller.cycles import V4, V5, V6, MANUAL_LIMIT_S, cycle_command, cycle_profile
 from syringe_controller.serial_backend import SerialBackend
 from syringe_controller.motion_profile import move_duration
 from surface_printing_gui.commands import Session, cycle_pump, cycle_settings, action_outcome
@@ -37,8 +37,8 @@ class PumpCycles(unittest.TestCase):
     def test_limits_and_preview(self):
         self.assertEqual(cycle_profile(1, 1, 50, 1), (100, 100.0))
         for args in [(0, 1, 1, 1), (1, -1, 1, 1), (1, 1, 0, 1),
-                     (1, 1, 1, 5001), (1, 1, 51, 1), (1.1, 1, 1, 1),
-                     (1, 1, 249950, 4999)]:
+                     (1, 1, 1, 5001), (1, 1, 501, 1), (1.1, 1, 1, 1),
+                     (1, 1, 2499500, 4999)]:
             with self.assertRaises(ValueError):
                 cycle_profile(*args)
         for a, b, bounds in [(10, 5, '+0 to +20'), (1, 2, '-3 to +1'), (7, 7, '+0 to +7')]:
@@ -57,7 +57,7 @@ class PumpCycles(unittest.TestCase):
         cls.body = [m for m in cls.body if m.name in ('_convert', '_goal', '_execute', '_cyclic', '_leased_start')]
         self.kind = NS(Result=NS, Feedback=NS)
         self.volume = NS(Result=NS, Feedback=NS)
-        env = dict(V5=V5, rclpy=NS(ok=lambda: True), GoalResponse=NS(ACCEPT=True, REJECT=False),
+        env = dict(V5=V5, V6=V6, MANUAL_LIMIT_S=MANUAL_LIMIT_S, rclpy=NS(ok=lambda: True), GoalResponse=NS(ACCEPT=True, REJECT=False),
                    CyclePlunger=self.kind, DispenseVolume=self.volume, time=time,
                    cycle_command=cycle_command, move_duration=move_duration)
         exec(compile(ast.Module(body=[cls], type_ignores=[]), str(source), 'exec'), env)
@@ -69,6 +69,17 @@ class PumpCycles(unittest.TestCase):
         self.node.margin = .5
         self.node.cal = Calibration()
         self.goal = NS(push_steps=10, retract_steps=5, cycles=3, step_rate_hz=100)
+
+    def test_long_manual_moves(self):
+        for protocol in (V5, V6):
+            self.node.backend.protocol = protocol
+            self.node._convert(NS(steps=-1000, step_rate_hz=1), object())
+            with self.assertRaises(ValueError):
+                self.node._convert(NS(steps=-1001, step_rate_hz=1), object())
+        goal = NS(push_steps=1, retract_steps=1, cycles=500, step_rate_hz=1)
+        self.assertEqual(cycle_command(goal, self.node.cal, V6)[2], 1000)
+        with self.assertRaisesRegex(ValueError, 'V6'):
+            cycle_command(goal, self.node.cal, V5)
 
     def test_compatibility_and_direction(self):
         for old in ['SYRINGE_DEMO_V1', 'SYRINGE_STEPPER_RAMP_ENABLE_V3']:

@@ -54,7 +54,7 @@ unsigned long push_steps, retract_steps, leg_left, cycle_started_ms;
 bool pushing, print_cycle;
 unsigned long cycle_timeout_ms;
 constexpr unsigned long CYCLE_WATCHDOG_MS = 1500;
-constexpr unsigned long CYCLE_LIMIT_MS = 110000;
+constexpr unsigned long CYCLE_LIMIT_MS = 1010000UL;
 const __FlashStringHelper* motionModeName() {
   switch (motion_mode) {
     case MotionMode::CONTINUOUS: return F("CONTINUOUS");
@@ -201,13 +201,13 @@ void handleCommand(char* command) {
       Serial.println(F("ERROR BAD_CYCLE")); return;
     }
     if (motion_mode != MotionMode::IDLE) { Serial.println(F("ERROR BUSY")); return; }
-    // Divide before multiplying to reject overflow and runs over 100 s.
+    // Divide before multiplying to reject overflow and runs over 1000 s.
     const unsigned long half_us = (500000UL + rate - 1) / rate;
     const unsigned long pair = (unsigned long)labs(push) + (unsigned long)back;
     if (printing && (limit > 3600000L || labs(push) > 500000L || back > 500000L)) {
       Serial.println(F("ERROR BAD_PRINT_LIMIT")); return;
     }
-    if (!printing && pair > 50000000UL / half_us / (unsigned long)limit) {
+    if (!printing && pair > 500000000UL / half_us / (unsigned long)limit) {
       Serial.println(F("ERROR CYCLE_TOO_LONG")); return;
     }
     print_cycle = printing;
@@ -396,7 +396,7 @@ void setup() {
   setPulseLow();
   Serial.begin(BAUD_RATE);
   delay(300);
-  Serial.println(F("READY SYRINGE_STEPPER_RAMP_ENABLE_V5"));
+  Serial.println(F("READY SYRINGE_STEPPER_RAMP_ENABLE_V6"));
   printStatus();
 }
 void loop() {

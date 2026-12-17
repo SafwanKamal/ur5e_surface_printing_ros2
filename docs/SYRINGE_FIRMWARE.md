@@ -1,9 +1,9 @@
 # Syringe firmware
 
-## Push/retract cycles on Mega 2560 (V5)
+## Push/retract cycles on Mega 2560 (V6)
 
 1. With the pump disconnected from power, close the syringe controller and
-   upload [the V5 sketch](../firmware/syringe_stepper_ramped_enable/syringe_stepper_ramped_enable.ino)
+   upload [the V6 sketch](../firmware/syringe_stepper_ramped_enable/syringe_stepper_ramped_enable.ino)
    using the Arduino Mega 2560 board target. Close Serial Monitor.
 2. In a ROS 2 Jazzy terminal at the workspace root, rebuild and source the overlay.
 
@@ -14,7 +14,7 @@
    ```
 
 3. Launch the syringe controller in a physical session. Verify the log reports
-   `SYRINGE_STEPPER_RAMP_ENABLE_V5`. An older board can still run ordinary
+   `SYRINGE_STEPPER_RAMP_ENABLE_V6`. An older board can still run ordinary
    dispense jobs. The new controller rejects cycles on V3 and DEMO_V1.
 4. Under **5 Syringe → Push / retract cycles**, check free travel on both sides
    of the starting position. Start with one unloaded, low-rate cycle. Check
@@ -39,9 +39,9 @@ USB round trip occurs between legs. Feedback and DONE count all (A+B)×N
 pulses. Position is signed in driver coordinates. No automatic return follows.
 
 The rate is 1–5000 Hz subject to the controller's configured maximum. Nominal
-pulse time is limited to 100 s using whole microsecond half-periods rounded
+pulse time is limited to 1000 s on V6 and 100 s on V4–V5 using whole microsecond half-periods rounded
 up. Serial handling and driver enable settling can increase elapsed time.
-Manual cycling has a 1.5 s communication watchdog and a 110 s wall-clock limit.
+Manual cycling has a 1.5 s communication watchdog and a 1010 s wall-clock limit on V6 (110 s on V4–V5).
 Both STOP and ESTOP interrupt cycling immediately. The ramp, 20 s watchdog
 and stop behavior of MOVE and START are retained.
 
@@ -53,7 +53,7 @@ Use A > B for net extrusion. Check available stroke for the whole path, includin
 the final partial push. The estimated cycle count in the check log is advisory.
 Enable physical extrusion only after checking the plan and tool setup.
 
-With extrusion enabled, the executor checks V5 support before commanding motion.
+With extrusion enabled, the executor checks for V5 or V6 before commanding motion.
 The V4 sketch still supports finite manual cycles only. Measured robot motion
 starts a single `CYCLE_RUN <signed_A> <B> <timeout_ms> <Hz>` command. The controller
 uses its configured extrusion direction. The Mega repeats at fixed rate until
@@ -63,9 +63,9 @@ or partial-cycle compensation is added. Service and USB latency affect timing.
 The print uses the existing 2 s ROS keepalive lease and a 1.5 s firmware
 heartbeat watchdog. The firmware deadline is the shorter of the execution
 budget and the estimated path time plus 5 s, up to 3600 s. A missed deadline
-faults the run. The manual 100 s admission limit applies only to finite moves.
+faults the run. Manual move limits do not set the print duration.
 
-## Existing V3 behavior retained in V5
+## Existing V3 behavior retained in V6
 
 `firmware/syringe_stepper_ramped_enable/syringe_stepper_ramped_enable.ino`
 is based on the working sketch supplied by Safwan. Its pulse engine, 10 ms
@@ -93,8 +93,8 @@ to V3. An already flashed working V3 sketch is supported without reflashing
 The ROS `/syringe/stop` endpoint uses ESTOP for V3 to preserve immediate-stop
 semantics. RESET/READY, malformed feedback and firmware faults still latch in
 ROS; STOP acknowledgement alone does not clear them. V3 has no WATCHDOG
-configuration command or fixed firmware run-time cap. Host moves retain their
-100-second admission limit and heartbeat-loss detection.
+configuration command or fixed firmware run-time cap. Manual MovePlunger goals on V3–V6
+allow up to 1000 s including ramps. Heartbeat-loss detection is unchanged.
 
 ## Legacy DEMO_V1 sketch
 

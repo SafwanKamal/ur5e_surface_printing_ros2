@@ -328,8 +328,8 @@ def action_outcome(name, lines):
     if name in ('Pump dispense', 'Pump cycles'):
         if 'Goal was rejected' in text:
             if name == 'Pump cycles':
-                return 'cycle goal REJECTED — check V4 firmware, rate, controller status and 100 s limit'
-            return 'pump goal was REJECTED (busy, faulted, or outside the 100 s / pulse limits)'
+                return 'cycle goal REJECTED — check rate and controller status. Runs over 100 s need V6 (1000 s max)'
+            return 'pump goal was REJECTED (busy, faulted, or outside the 1000 s / pulse limits)'
         if 'Action server is not available' in text:
             return 'pump action server is not available (is the syringe controller running?)'
         status = re.findall(r'Goal finished with status: (\w+)', text)
@@ -367,8 +367,8 @@ def dispense(session, steps, hz, acknowledged):
     rate = integer(hz, 'Pulse frequency', 1, 5000)
     if not steps:
         raise ValueError('Motor steps cannot be zero')
-    if abs(steps) > 100 * rate:
-        raise ValueError('Move exceeds 100 seconds even before ramping')
+    if abs(steps) > 1000 * rate:
+        raise ValueError('Move exceeds 1000 seconds even before ramping')
     return ['ros2', 'action', 'send_goal', '/syringe/move_plunger',
             'syringe_interfaces/action/MovePlunger',
             f'{{steps: {steps}, step_rate_hz: {float(rate)}}}', '--feedback']

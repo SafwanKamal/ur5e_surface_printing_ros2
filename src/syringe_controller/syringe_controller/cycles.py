@@ -2,6 +2,8 @@
 
 V4 = "SYRINGE_STEPPER_RAMP_ENABLE_V4"
 V5 = "SYRINGE_STEPPER_RAMP_ENABLE_V5"
+V6 = "SYRINGE_STEPPER_RAMP_ENABLE_V6"
+MANUAL_LIMIT_S = 1000
 
 
 def cycle_profile(push, retract, cycles, rate):
@@ -12,16 +14,18 @@ def cycle_profile(push, retract, cycles, rate):
         raise ValueError("Pulse rate exceeds 5000 Hz")
     total = (push + retract) * cycles
     half_us = (500000 + rate - 1) // rate
-    if total * half_us > 50000000:
-        raise ValueError("Cycle train exceeds 100 seconds")
+    if total * half_us > MANUAL_LIMIT_S * 500000:
+        raise ValueError("Cycle train exceeds 1000 seconds")
     return total, total * half_us / 500000
 
 
 def cycle_command(goal, calibration, protocol):
-    if protocol not in (V4, V5):
-        raise ValueError("Push/retract cycles require V4 or V5 firmware")
+    if protocol not in (V4, V5, V6):
+        raise ValueError("Push/retract cycles require V4 or newer firmware")
     total, duration = cycle_profile(goal.push_steps, goal.retract_steps,
                                     goal.cycles, goal.step_rate_hz)
+    if duration > 100 and protocol != V6:
+        raise ValueError("Manual cycles longer than 100 seconds require Mega V6")
     rate = calibration.rate(goal.step_rate_hz)
     push = calibration.extrusion_direction * goal.push_steps
     return (f"CYCLE {push} {goal.retract_steps} {goal.cycles} {rate}",
