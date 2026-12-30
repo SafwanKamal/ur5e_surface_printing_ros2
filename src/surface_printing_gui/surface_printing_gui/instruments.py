@@ -4,7 +4,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from .recorder import Recorder
+from .recorder import Recorder, rename_csv
 from .scope import Scope
 
 
@@ -37,12 +37,48 @@ class Instruments:
             if self.rec.error:
                 raise OSError(self.rec.error)
             self.log('Logger', f'Saved {self.rec.count} samples and events to {dest}')
-            messagebox.showinfo('Recording saved', f'{self.rec.count} samples plus events\n{dest}')
+            self.save_recording(dest, self.rec.count)
         else:
             self.poll_instruments()
             self.rec.begin(bag=self.bag_enabled.get())
             self.log('Logger', f'Writing {self.rec.path}')
         self.poll_instruments()
+
+    def save_recording(self, path, count):
+        # The CSV is already closed. Do not grab the console or block Pump STOP.
+        win = tk.Toplevel(self.root)
+        win.title('Save CSV')
+        win.transient(self.root)
+        panel = ttk.Frame(win, padding=18)
+        panel.pack(fill='both', expand=True)
+        ttk.Label(panel, text=f'{count:,} samples plus events saved in {path.parent}').pack(anchor='w')
+        ttk.Label(panel, text='File name • recording start in UTC').pack(anchor='w', pady=(12, 4))
+        entry = ttk.Entry(panel, width=54)
+        entry.pack(fill='x')
+        entry.insert(0, path.name)
+        entry.selection_range(0, len(path.stem))
+        entry.focus_set()
+        status = tk.StringVar(value='Closing this window keeps the UTC name.')
+        ttk.Label(panel, textvariable=status, wraplength=440).pack(anchor='w', pady=8)
+
+        def save(event=None):
+            try:
+                dest = rename_csv(path, entry.get())
+            except FileExistsError:
+                status.set('That name is already in use. Choose another name.')
+                return
+            except (ValueError, OSError) as exc:
+                status.set(str(exc))
+                return
+            if self.rec.path == path:
+                self.rec.path = dest
+            self.log('Logger', f'CSV saved to {dest}')
+            win.destroy()
+
+        ttk.Button(panel, text='Save', style='Primary.TButton', command=save).pack(side='right')
+        ttk.Button(panel, text='Keep UTC name', command=win.destroy).pack(side='right', padx=8)
+        win.bind('<Return>', save)
+        win.bind('<Escape>', lambda event: win.destroy())
 
     def poll_instruments(self):
         rec = self.rec

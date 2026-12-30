@@ -1,6 +1,7 @@
 """V7.1 acquisition. Serial receipt and GUI events share the host UTC clock."""
 import csv
 import json
+import os
 import queue
 import threading
 import time
@@ -18,6 +19,20 @@ FIELDS = BASE + ('ros_time_ns', 'monotonic_ns', 'mega_raw_us', 'mega_us', 'mega_
                  'sample_monotonic_ns', 'sample_ros_ns', 'estimated_delay_ms',
                  'pulse_count', 'pulse_hz', 'pulse_window_hz', 'last_rise_us') + TCP_FIELDS
 MODES = ('idle', 'continuous', 'finite', 'cycle', 'stopping', 'seek top', 'seek bottom', 'force')
+
+
+def rename_csv(original, name):
+    """Rename within the log folder without clobbering an existing experiment."""
+    name = name.strip()
+    if not name or name in ('.', '..') or name.lower() == '.csv' or Path(name).name != name:
+        raise ValueError('Enter a file name without a folder.')
+    if not name.lower().endswith('.csv'):
+        name += '.csv'
+    dest = original.with_name(name)
+    if dest != original:
+        os.link(original, dest)
+        original.unlink()
+    return dest
 
 
 def decode(line):
@@ -125,7 +140,9 @@ class Recorder:
         directory.mkdir(parents=True, exist_ok=True)
         self.start_ns = time.time_ns()
         self.start_mono = time.monotonic_ns()
-        name = datetime.now(timezone.utc).strftime('syringe_%Y%m%dT%H%M%S_%fZ.csv')
+        seconds, fraction = divmod(self.start_ns, 10**9)
+        start = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=fraction//1000)
+        name = start.strftime('syringe_%Y%m%dT%H%M%S_%fZ.csv')
         self.path = directory/name
         self.file = self.path.open('x', encoding='utf-8', newline='')
         self.writer = csv.DictWriter(self.file, FIELDS)

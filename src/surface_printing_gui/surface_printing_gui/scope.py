@@ -8,6 +8,9 @@ LANES = [('force_N', 'Force · N', '#007b73'), ('depth_steps', 'Depth · steps',
          ('top', 'Top · D12', '#ac551b'), ('bottom', 'Bottom · D11', '#863e91')]
 
 
+ANGLES = [('needle_tilt_deg', 'Tilt · °', '#b34133'),
+          ('tcp_roll_deg', 'Roll · °', '#0067ab'), ('tcp_pitch_deg', 'Pitch · °', '#008563'),
+          ('tcp_yaw_deg', 'Yaw · °', '#984687')]
 PULSE = ('pulse_hz', 'STEP · Hz', '#824599')
 TCP = [('tcp_speed_mm_s', 'TCP · mm/s', '#b34133'),
        ('tcp_x_mm', 'X · mm', '#0067ab'), ('tcp_y_mm', 'Y · mm', '#008563'),
@@ -36,7 +39,9 @@ def draw(canvas, points, events, end, seconds, view='Auto'):
     lanes = LANES.copy()
     if any('pulse_hz' in d for _, d in rows):
         lanes.insert(2, PULSE)
-    if view == 'TCP' or (view == 'Auto' and any('tcp_ros_ns' in d for _, d in rows)):
+    if view == 'Orientation':
+        lanes = [LANES[0], LANES[1]] + ANGLES
+    elif view == 'TCP' or (view == 'Auto' and any('tcp_ros_ns' in d for _, d in rows)):
         lanes = lanes[:3] + TCP if view == 'TCP' else lanes + TCP
     for i, (key, label, color) in enumerate(lanes):
         binary = key in ('top', 'bottom')
@@ -59,7 +64,7 @@ def draw(canvas, points, events, end, seconds, view='Auto'):
         prev = None
         for t, data in rows:
             v = data.get(key, '')
-            if key.startswith('tcp_'):
+            if key.startswith('tcp_') or key == 'needle_tilt_deg':
                 t += data.get('tcp_skew_ms', 0)/1000
             if v == '' or (prev is not None and t-prev > .5):
                 if len(path) >= 4:
@@ -89,8 +94,8 @@ class Scope:
         self.state = tk.StringVar()
         ttk.Label(bar, textvariable=self.state).pack(side='left')
         self.view = tk.StringVar(value='Auto')
-        ttk.Combobox(bar, textvariable=self.view, values=('Auto', 'Pump', 'TCP'),
-                     state='readonly', width=6).pack(side='right', padx=6)
+        ttk.Combobox(bar, textvariable=self.view, values=('Auto', 'Pump', 'TCP', 'Orientation'),
+                     state='readonly', width=12).pack(side='right', padx=6)
         self.seconds = tk.StringVar(value='30')
         ttk.Combobox(bar, textvariable=self.seconds, values=('12', '30', '60', '120', '300'),
                      state='readonly', width=5).pack(side='right')
