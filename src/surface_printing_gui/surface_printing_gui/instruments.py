@@ -127,14 +127,14 @@ class Instruments:
                 raise ValueError('Check force (0–40 N exclusive), Hz (1–5000) and duration (1–1000000 ms).')
             service, typ = 'force', 'syringe_interfaces/srv/ForceControl'
             args = json.dumps(dict(calibrate=not moving, millinewtons=mn, max_hz=hz, duration_ms=ms))
-        prompts = {'clear_travel': 'Erase both stored travel limits? Only physical switches and the fixed seek cap will protect a fresh calibration.',
+        prompts = {'clear_travel': 'Erase both stored travel limits? The next seek will run to its physical switch.',
                    'seek_top': 'Retract (+) toward D12 and mark the top?',
                    'seek_bottom': 'Push (−) toward D11 and mark the bottom?',
                    'tare': 'Confirm the plunger is unloaded and zero the force reading.',
                    'press': 'Run closed-loop force control? '+args,
                    'cal': 'Confirm the specified known load is applied. '+args}
         if service == 'seek_limit':
-            prompts[key] += f'\nTarget frequency: {hz} Hz'
+            prompts[key] += f'\nTarget frequency: {hz} Hz. This seek ignores saved step limits.'
         note = ('\nConfirm free stroke, direction, working switches and independent power stop.' if moving else '')
         if not messagebox.askyesno('V7 syringe', prompts[key]+note, default='no'):
             return

@@ -2,10 +2,9 @@
 // + retracts toward top, - pushes toward bottom. Display depth increases downward.
 constexpr int TOP = 1, BOTTOM = -1;
 constexpr uint8_t TOP_PIN = 12, BOTTOM_PIN = 11;
-constexpr long MAX_TRAVEL = 12830;  // verify against free mechanical stroke before commissioning
 constexpr long DEFAULT_SEEK_HZ = 100;
-constexpr long MIN_SEEK_HZ = 15;  // allow the full stroke within the host runtime limit
-unsigned long seek_timeout_ms = 135000UL;
+constexpr long MIN_SEEK_HZ = 15;
+constexpr unsigned long SEEK_TIMEOUT_MS = 1000000UL;
 constexpr float FORCE_LIMIT = 40.0f; // provisional FX29 limit, verify for the actual fixture
 struct Stored {
   uint32_t magic;
@@ -33,7 +32,7 @@ void initSensors() {
   pinMode(BOTTOM_PIN, INPUT_PULLUP);
   Stored s = {};
   EEPROM.get(64, s);
-  if (s.magic == 0x37584632UL && s.span > 0 && s.span <= MAX_TRAVEL &&
+  if (s.magic == 0x37584632UL && s.span > 0 && s.span <= 0x7fffffL &&
       s.span == ~s.inverted) span = s.span;
   if (s.magic == 0x37584632UL && s.gain == -s.inverse_gain &&
       s.gain >= 0.1f && s.gain <= 0.6f) gain = s.gain;
@@ -46,10 +45,18 @@ void initSensors() {
 #endif
 }
 void trip(const __FlashStringHelper* why) {
+  const int target = seeking;
   stopMotion(false);
   disableDriver();
   Serial.print(F("FAULT "));
-  Serial.println(why);
+  Serial.print(why);
+  if (target) {
+    Serial.print(target == TOP ? F(" TOP") : F(" BOTTOM"));
+    Serial.print(F(" STEPS ")); Serial.print(labs(position_steps-origin));
+    Serial.print(F(" D12 ")); Serial.print(pressed(TOP) ? 1 : 0);
+    Serial.print(F(" D11 ")); Serial.print(pressed(BOTTOM) ? 1 : 0);
+  }
+  Serial.println(F(""));
 }
 void recordEnd(int end) {
   stopMotion(false);
@@ -60,7 +67,7 @@ void recordEnd(int end) {
   if (span && !have_bottom) bottom_pos = top_pos - span;
   if (have_top && have_bottom) {
     long measured = top_pos - bottom_pos;
-    if (measured <= 0 || measured > MAX_TRAVEL) {
+    if (measured <= 0) {
       have_top = have_bottom = false;
       trip(F("INVALID_SPAN")); return;
     }
@@ -87,13 +94,12 @@ bool allowEdge() {
     return false;
   }
   confirming = false;
+  // A seek measures the physical stop, even beyond a previously saved mark.
+  // Opposite switch alone is telemetry only, including departure from a mark.
+  if (seeking) return true;
   if ((dir == TOP && (have_top || referenced()) && position_steps >= top_pos) ||
       (dir == BOTTOM && (have_bottom || referenced()) && position_steps <= bottom_pos)) {
     trip(F("SOFT_LIMIT")); return false;
-  }
-  if (seeking && (labs(position_steps-origin) >= MAX_TRAVEL ||
-      (pressed(-dir) && labs(position_steps-origin) >= 200))) {
-    trip(F("SEEK_TRAVEL_OR_STUCK")); return false;
   }
   return true;
 }
@@ -149,9 +155,6 @@ bool specialCommand(const char* name) {
     actual_rate_hz = 0;
   } else {
     seeking = top ? TOP : BOTTOM;
-    // Extend only for slower seeks. Keep the 1.5 s heartbeat independent.
-    seek_timeout_ms = hz >= DEFAULT_SEEK_HZ ? 135000UL :
-        (MAX_TRAVEL * 1050UL + hz - 1) / hz + 5000UL;
     beginMotion(MotionMode::CONTINUOUS, seeking, hz, 0, 0);
   }
   Serial.print(F("ACK ")); Serial.println(name);
@@ -214,7 +217,7 @@ void telemetry() {
   const uint32_t us = micros();
   long depth = have_top ? top_pos-position_steps :
                have_bottom && span ? span+bottom_pos-position_steps : -1;
-  char buf[57] = {'U'};
+  char buf[61] = {'U'};
   char* cursor = buf+1;
   auto hexField = [&cursor](uint32_t value, uint8_t digits) {
     while (digits) {
@@ -232,6 +235,12 @@ void telemetry() {
   hexField(flags,2);
   hexField(seeking ? (seeking == TOP ? 5 : 6) : pressure ? 7 : (int)motion_mode,1);
   hexField(last_rise_us,8);
+  // Preserve ordinary V7.1 packets. Extend both counts by one byte only
+  // when necessary. Even at 5000 Hz a full 1000 s seek fits in 24 bits.
+  if (depth > 32767L || depth < -32768L || span > 65535L) {
+    hexField((uint32_t)depth >> 16,2);
+    hexField((uint32_t)span >> 16,2);
+  }
   *cursor = 0;
   Serial.println(buf);
   last_tx = millis(); old_flags = flags;

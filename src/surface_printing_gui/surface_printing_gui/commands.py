@@ -339,7 +339,13 @@ def action_outcome(name, lines):
         if not status:
             return 'pump goal result unknown; check the syringe status'
     elif name.startswith('Pump ') and 'success=False' in text:
-        return 'V7 command rejected or interrupted. Check the controller log.'
+        details = re.findall(r"""message=(['"])(.*?)\1""", text)
+        if details:
+            reason = details[-1][1]
+            if 'SEEK_TRAVEL_OR_STUCK' in reason:
+                return 'Legacy firmware travel cap or opposite switch fault. ' + reason
+            return reason
+        return 'Pump command failed. See service response.'
     elif name.startswith('STOP request') and re.search(r'success=False', text):
         message = re.findall(r"message='([^']*)'", text)
         return 'STOP NOT CONFIRMED' + (f' – {message[-1]}' if message else '') + '; use the physical stops'

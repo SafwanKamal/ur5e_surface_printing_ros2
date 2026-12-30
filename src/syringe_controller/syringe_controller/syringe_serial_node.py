@@ -250,7 +250,7 @@ class SyringeSerialNode(Node):
             # Plain commands keep the 100 Hz default usable on earlier V7 boards.
             command = end if hz == 100 else f"{end} {hz}"
             response.success, response.message = self.backend.instrument(
-                command, 140 if hz >= 100 else MANUAL_LIMIT_S)
+                command, MANUAL_LIMIT_S + 5)
         self._status("RESULT " + response.message)
         return response
 

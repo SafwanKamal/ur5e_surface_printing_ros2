@@ -20,18 +20,18 @@ int main() {
   adc=200; send("TARE");tick(100);assert(!tared);
   adc=100; send("TARE");tick(100);assert(tared && baseline==100);
   for (const char* bad : {"TOP 0", "BOTTOM 14", "TOP 5001", "BOTTOM -4",
-                          "TOP 30.5", "TOP 25 50", "BOTTOM junk"}) {
+                          "TOP 30.5", "TOP 25 50 10", "BOTTOM junk"}) {
     send(bad); assert(!seeking && !driver_enabled);
   }
   send("BOTTOM 15");
   assert(seeking==BOTTOM && direction_sign==-1 && target_rate_hz==15 && actual_rate_hz==15);
-  assert(seek_timeout_ms>855334UL && seek_timeout_ms<1000000UL);
+  assert(SEEK_TIMEOUT_MS==1000000UL);
   fake_us+=140000000;send("PING");serviceWatchdog();assert(seeking==BOTTOM);
   send("ESTOP");assert(!seeking && !driver_enabled);
   send("TOP 250");assert(seeking==TOP && direction_sign==1 && target_rate_hz==250);
   fake_us+=160000;serviceRamp();assert(actual_rate_hz==250);
   send("ESTOP");
-  send("TOP");assert(target_rate_hz==100 && seek_timeout_ms==135000UL);
+  send("TOP");assert(target_rate_hz==100);
   tick(8);assert(position_steps==4);
   pins[12]=LOW;tick(3);assert(!have_top && position_steps==4);
   pins[12]=HIGH;tick(2);assert(position_steps==5);
@@ -59,7 +59,34 @@ int main() {
   send("CLEARTRAVEL");assert(!referenced() && !span);
   pins[12]=HIGH;
   pins[11]=LOW;send("TOP");tick(230);send("PING");tick(210);
-  assert(seen("FAULT SEEK_TRAVEL_OR_STUCK"));
+  // D11 stays active for >200 retract steps. Only D12 marks the top.
+  assert(seeking==TOP && driver_enabled);
+  pins[11]=HIGH; pins[12]=LOW; tick(8);
+  assert(have_top && !have_bottom && !seeking);
+  adc=100; tick(); send("TARE"); tick(100);
+  send("BOTTOM 100");
+  tick(220);send("PING");tick(210);
+  assert(seeking==BOTTOM && direction_sign==-1 && position_steps==top_pos-215);
+  pins[12]=HIGH; tick(10); pins[12]=LOW; tick(10);
+  assert(seeking==BOTTOM && position_steps==top_pos-225);
+  pins[12]=HIGH; pins[11]=LOW;tick(8);
+  assert(referenced() && span==225 && !seeking);
+  pins[11]=HIGH;
+  send("TOP 1000");tick(12);pins[11]=pins[12]=LOW;tick(2);
+  assert(!seeking && seen("FAULT BOTH_LIMITS TOP STEPS"));
+  pins[11]=pins[12]=HIGH;
+  send("TOP");fake_us+=1000000000UL;send("PING");loop();
+  assert(!seeking && seen("FAULT SEEK_TIMEOUT TOP"));
+  send("TOP");pins[12]=LOW;tick(8);pins[12]=HIGH;
+  // Recalibration passes the old saved span and the former 12,830-step cap.
+  send("BOTTOM 1000");
+  for(int i=0;i<12900;++i) {
+    if(i%100==0) send("PING");
+    tick(2,half_period_us);
+  }
+  assert(seeking==BOTTOM && top_pos-position_steps==12900);
+  pins[11]=LOW; tick(8);assert(span==12900 && referenced());
+  span=0;have_top=have_bottom=false;initSensors();assert(span==12900);
   // Emit a real packed frame for the Python transport test.
   Serial.output.clear(); fake_us+=60000; emitted_pulses=0xfffffff0UL;
   position_steps=-123; force_n=-1.25f; counts=100.5f; telemetry();

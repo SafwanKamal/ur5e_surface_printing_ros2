@@ -11,7 +11,7 @@ def signed(value, bits):
 
 class MegaClock:
     def __init__(self, baud=115200):
-        self.wire_ns = round(58 * 10 * 1e9 / baud)
+        self.baud = baud
         self.reset()
 
     def reset(self):
@@ -21,7 +21,7 @@ class MegaClock:
         self.last_estimate = None
 
     def decode(self, frame, mono, ros, system_rate=True):
-        if not re.fullmatch(r'U[0-9A-F]{55}', frame):
+        if not re.fullmatch(r'U[0-9A-F]{55}(?:[0-9A-F]{4})?', frame):
             raise ValueError('Malformed V7.1 frame')
         fields = [int(frame[a:b], 16) for a, b in
                   ((1, 9), (9, 17), (17, 25), (25, 29), (29, 33),
@@ -29,7 +29,12 @@ class MegaClock:
         tick, count, raw, depth, span, adc, mn, flags, mode = fields
         if mode > 7 or flags > 63:
             raise ValueError('Invalid telemetry flags')
-        rise = int(frame[48:], 16)
+        rise = int(frame[48:56], 16)
+        if len(frame) == 60:
+            depth = signed(depth | int(frame[56:58], 16) << 16, 24)
+            span |= int(frame[58:], 16) << 16
+        else:
+            depth = signed(depth, 16)
         rate = window = ''
         if self.previous is not None:
             t0, c0, m0, old_rise, old_mode = self.previous
@@ -55,7 +60,7 @@ class MegaClock:
         self.previous = tick, count, mono, rise, mode
         # A lower envelope rejects positive USB and scheduling delays. Residual
         # one-way delay is unknown. Bound age so oscillator drift is tracked.
-        offset = mono - self.wire_ns - self.us * 1000
+        offset = mono - round((len(frame)+2)*10*1e9/self.baud) - self.us * 1000
         while self.offsets and self.offsets[-1][1] >= offset:
             self.offsets.pop()
         self.offsets.append((mono, offset))
@@ -70,5 +75,5 @@ class MegaClock:
                     mega_offset_ns=estimate-self.us*1000,
                     sample_monotonic_ns=estimate, sample_ros_ns=ros-(mono-estimate)
                     if system_rate and ros else '', estimated_delay_ms=round((mono-estimate)/1e6, 4))
-        line = f'S {self.us//1000} {signed(raw,32)} {signed(depth,16)} {span} {signed(adc,16)} {signed(mn,32)} {flags} {mode}'
+        line = f'S {self.us//1000} {signed(raw,32)} {depth} {span} {signed(adc,16)} {signed(mn,32)} {flags} {mode}'
         return line, meta

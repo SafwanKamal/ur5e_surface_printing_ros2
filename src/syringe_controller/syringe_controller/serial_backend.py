@@ -471,7 +471,7 @@ def await_ready(port, timeout, warn):
                 return banners[line]
             # V7.1 byte 47 is the motion mode. Never infer protocol from
             # samples or pulse DTR on an unknown device or during motion.
-            if re.fullmatch(rb'U[0-9A-F]{55}', line) and line[47:48] == b'0':
+            if re.fullmatch(rb'U[0-9A-F]{55}(?:[0-9A-F]{4})?', line) and line[47:48] == b'0':
                 idle += 1
             else:
                 idle = 0

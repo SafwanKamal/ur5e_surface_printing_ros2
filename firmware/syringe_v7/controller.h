@@ -390,7 +390,7 @@ void serviceProgress() {
 }
 void serviceWatchdog() {
   if (motion_mode == MotionMode::IDLE) return;
-  if (seeking && millis()-started_ms > seek_timeout_ms) { trip(F("SEEK_TIMEOUT")); return; }
+  if (seeking && millis()-started_ms >= SEEK_TIMEOUT_MS) { trip(F("SEEK_TIMEOUT")); return; }
   const bool cycling = motion_mode == MotionMode::CYCLE;
   if (cycling && millis() - cycle_started_ms >= cycle_timeout_ms) {
     stopMotion(false);

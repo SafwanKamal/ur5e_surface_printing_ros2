@@ -56,6 +56,12 @@ class Upgrade(unittest.TestCase):
             self.assertEqual(line.split()[6], '-1250')
             self.assertEqual(meta['pulse_count'], 2**32-16)
 
+    def test_extended_travel_packet(self):
+        packet = frame(10000, 7) + '0102'
+        line, _ = MegaClock().decode(packet, 10**12, 10**18)
+        self.assertEqual(decode(line)['depth_steps'], 65541)
+        self.assertEqual(decode(line)['span_steps'], 131172)
+
     def test_fractional_window_rate(self):
         clock = MegaClock()
         clock.decode(frame(50000, 6), 10**12, 10**18)

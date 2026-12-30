@@ -46,8 +46,15 @@ class SeekRates(unittest.TestCase):
             self.assertFalse(node._seek_limit(NS(step_rate_hz=rate, toward_top=True), NS()).success)
         node.backend.instrument.assert_not_called()
         node._seek_limit(NS(step_rate_hz=30, toward_top=False), NS())
-        node.backend.instrument.assert_called_with('BOTTOM 30', 1000)
+        node.backend.instrument.assert_called_with('BOTTOM 30', 1005)
         node._seek_limit(NS(step_rate_hz=275, toward_top=True), NS())
-        node.backend.instrument.assert_called_with('TOP 275', 140)
+        node.backend.instrument.assert_called_with('TOP 275', 1005)
         node._instrument('BOTTOM')(NS(), NS())
-        node.backend.instrument.assert_called_with('BOTTOM', 140)
+        node.backend.instrument.assert_called_with('BOTTOM', 1005)
+
+    def test_seek_fault_display(self):
+        from surface_printing_gui.commands import action_outcome
+        reason = 'FAULT BOTH_LIMITS BOTTOM STEPS 12830 D12 1 D11 1'
+        text = f"SeekLimit_Response(success=False, message='Firmware fault/reset: {reason}')"
+        self.assertIn(reason, action_outcome('Pump seek_bottom', [text]))
+        self.assertEqual(action_outcome('Pump seek_bottom', ['success=True']), '')
