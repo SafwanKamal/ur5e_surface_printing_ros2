@@ -40,7 +40,7 @@ from syringe_interfaces.srv import (
 from .timing import MegaClock
 from .cycles import V4, V5, V6, V7, MANUAL_LIMIT_S, cycle_command
 from .calibration import Calibration
-from .serial_backend import SerialBackend
+from .serial_backend import SerialBackend, await_ready
 from .motion_profile import move_duration
 
 
@@ -118,46 +118,12 @@ class SyringeSerialNode(Node):
             int(parameter("baud_rate")),
             timeout=0.05,
             write_timeout=0.5,
+            exclusive=True,
         )
 
         try:
-            deadline = (
-                time.monotonic()
-                + float(parameter("startup_timeout_sec"))
-            )
-
-            pending = bytearray()
-            ready = False
-            protocol = None
-
-            while time.monotonic() < deadline and not ready:
-                pending.extend(port.read(256))
-
-                while b"\n" in pending:
-                    line, _, pending = pending.partition(b"\n")
-
-                    if line.strip() in (b"READY SYRINGE_DEMO_V1",
-                                        b"READY SYRINGE_STEPPER_RAMP_ENABLE_V3",
-                                        f"READY {V4}".encode(), f"READY {V5}".encode(),
-                                        f"READY {V6}".encode(), f"READY {V7}".encode(),
-                                        f"READY {V7}_1".encode()):
-                        protocol = line.strip().decode().split()[1]
-                        if protocol == V7 + "_1":
-                            protocol = V7  # same V7 commands and interlocks
-                        ready = True
-
-                if len(pending) > 4096:
-                    raise RuntimeError(
-                        "Invalid startup serial data"
-                    )
-
-            if not ready:
-                raise RuntimeError(
-                    "Arduino did not send a supported READY banner; "
-                    "close Serial Monitor/other controllers, check USB, "
-                    "then reset the Mega while this launch is waiting. "
-                    "Supported firmware: stepper V7, V6, V5, V4, V3 and DEMO_V1"
-                )
+            protocol = await_ready(port, float(parameter("startup_timeout_sec")),
+                                   self.get_logger().warning)
 
             if protocol == V7 and self.cal.extrusion_direction != -1:
                 raise ValueError("V7 requires extrusion_direction -1")

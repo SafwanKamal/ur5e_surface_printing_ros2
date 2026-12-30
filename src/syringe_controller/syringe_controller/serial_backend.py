@@ -449,3 +449,43 @@ class SerialBackend:
         self.heartbeat.join(timeout=1.0)
 
         self.port.close()
+
+
+def await_ready(port, timeout, warn):
+    """Retry once on an already streaming, idle Mega. Require a real banner."""
+    import re
+    banners = {('READY ' + name).encode(): name
+               for name in ('SYRINGE_DEMO_V1', *STEPPER_PROTOCOLS)}
+    banners[f'READY {V7}_1'.encode()] = V7
+    start = time.monotonic()
+    deadline = start + timeout
+    pending = bytearray()
+    retried = False
+    idle = 0
+    while time.monotonic() < deadline:
+        pending.extend(port.read(256))
+        while b'\n' in pending:
+            line, _, pending = pending.partition(b'\n')
+            line = bytes(line.strip())
+            if line in banners:
+                return banners[line]
+            # V7.1 byte 47 is the motion mode. Never infer protocol from
+            # samples or pulse DTR on an unknown device or during motion.
+            if re.fullmatch(rb'U[0-9A-F]{55}', line) and line[47:48] == b'0':
+                idle += 1
+            else:
+                idle = 0
+        if len(pending) > 4096:
+            raise RuntimeError("Invalid startup serial data")
+        if not retried and idle >= 3 and time.monotonic() - start >= min(2., timeout/3):
+            warn("Idle V7.1 stream without READY. Retrying once with Mega DTR reset.")
+            retried = True
+            port.dtr = False
+            try:
+                time.sleep(.5)
+                port.reset_input_buffer()
+                pending.clear()
+            finally:
+                port.dtr = True
+    raise RuntimeError("Missing supported READY banner. Close other serial clients and "
+                       "press Mega RESET once during startup with the drive powered off.")
