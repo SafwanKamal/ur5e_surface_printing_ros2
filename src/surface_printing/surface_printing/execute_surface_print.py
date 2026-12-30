@@ -65,7 +65,9 @@ class PrintNode(WorkNode):
             ListControllers,'/controller_manager/list_controllers')
 
     def record(self, text):
-        self.records.publish(String(data=json.dumps([time.time_ns(), 'PRINT ' + text])))
+        self.records.publish(String(data=json.dumps([
+            time.time_ns(), 'PRINT ' + text,
+            dict(monotonic_ns=time.monotonic_ns(), ros_time_ns=self.get_clock().now().nanoseconds)])))
 
     def abort(self, request, response):
         self.error='Operator requested stop'

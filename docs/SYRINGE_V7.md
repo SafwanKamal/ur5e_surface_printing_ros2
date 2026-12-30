@@ -1,6 +1,6 @@
-# Mega 2560 V7 • Travel calibration, force and experiment records
+# Mega 2560 V7.1 • Travel calibration, force and experiment records
 
-V7 is a separate sketch. The older V6 sketch remains available for rollback. Use the node, GUI and executor from this same branch together. This is bench-test code. Verify the actual hardware before coupling the syringe or enabling print motion.
+V7.1 uses the existing syringe_v7 folder. Reflash the Mega and rebuild the workspace together. The startup banner ends in V7_1. The new host also accepts V7, with fewer telemetry fields. The older V6 sketch remains available for rollback. Use the node, GUI and executor from this same branch together. This is bench-test code. Verify the actual hardware before coupling the syringe or enabling print motion.
 
 ## Install
 
@@ -25,11 +25,32 @@ Choose Physical, domain 77, then **Launch syringe controller** on Session. Use o
 5. Depth is zero at top and increases to the measured span at bottom. Signed motor steps count pulses since boot. Cycle progress counts both legs while position tracks net displacement. The count is open loop. Missed steps, manual movement and drift while disabled invalidate it. EEPROM holds span and force gain, never a trusted live position. After reset, zero force again and touch either endpoint to restore the saved span. **Clear span** erases the travel reference for a new two-end measurement. Use only after inspecting the mechanics. A saved boundary blocks further steps even if a switch no longer closes there.
 6. Move away from the endpoint into free travel before printing. Confirm the position and force on a small unloaded test first. Ordinary motion requires a valid tare and reference. Firmware checks physical and software limits on every rising edge. A blocked start is rejected. A limit or overforce trip during motion latches a ROS fault. Use a fresh reference if any steps could have been missed. V6 pulse calibration remains 203.006329 pulses/mm and direction −1. Existing ROS volume estimates are unchanged. V7 adds no volume command or automatic relief.
 
+## Syringe-only recording
+
+No UR5e, MoveIt, RViz, TF publisher or bag installation is required to log the syringe. Use the same computer for the GUI, serial node and print executor so they share one monotonic clock. Select Physical and your syringe domain. Launch only the syringe controller. Once live values appear, click **Start CSV log**. The toolbar shows **Syringe only** when no recent tool transform is available. Press **Live graph** for force, depth, measured STEP frequency and both switches. Click **Stop & save CSV** to close the recording.
+
 ## Recording and graphs
 
-**Start CSV log** opens a unique file under `~/syringe_logs/`. **Stop & save CSV** closes it and shows its path. Changing away from a connected physical domain closes the log. Mock sessions log GUI events only. Check for live values before starting an experiment. **Live graph** previews the last 12–300 seconds of force, depth and both switch bits. Freeze pauses drawing only. Gold markers correspond to events listed below the plot.
+**Start CSV log** opens a unique file under `~/syringe_logs/`. **Stop & save CSV** closes it and shows its path. Changing away from a connected physical domain closes the log. Mock sessions log GUI events only. Check for live values before starting an experiment. **Live graph** previews the last 12–300 seconds of force, depth and both switch bits. Auto adds TCP speed and X, Y, Z whenever there are transforms in the visible time window. Pump restricts the view to the syringe. TCP keeps the force, depth and frequency charts alongside the tool traces. All plots use the same time axis. Freeze pauses drawing only. Gold markers correspond to events listed below the plot.
 
-The CSV includes UTC, host nanoseconds, elapsed seconds, row kind, source, event, Mega milliseconds, raw and referenced steps, span, ADC counts, force in N, both switches, mark validity, tare, sensor health and mode. Initial state is a snapshot. Blank force or depth means unavailable. Sample rate is nominally 20 Hz plus status changes. Force processing runs at about 200 Hz. Short transients can be missed. Serial timestamps are host receipt times, not exact pulse-edge times. Sort by unix_ns when combining asynchronous sources. Mega milliseconds wrap and restart on reset.
+The CSV includes UTC, host nanoseconds, elapsed seconds, row kind, source, event, Mega milliseconds, raw and referenced steps, span, ADC counts, force in N, both switches, mark validity, tare, sensor health and mode. Initial state is a snapshot. Blank force or depth means unavailable. Sample rate is nominally 20 Hz plus status changes. Force processing runs at about 200 Hz. Short transients can be missed. V7.1 unwraps the microsecond counter and derives mega_ms from it. A reset or ambiguous gap restarts the estimate. Sort by monotonic_ns across asynchronous sources on one computer.
+
+### V7.1 time and measurement columns
+
+| Columns | Interpretation |
+|---|---|
+| unix_ns, utc, ros_time_ns, monotonic_ns | System, UTC, ROS and steady timestamps at serial receipt or event creation. GUI events use the monitor clock while connected and system time otherwise. elapsed_s uses the steady clock. |
+| mega_raw_us, mega_us | Raw 32-bit micros() at packet construction and rollover-extended value. This timestamps the telemetry snapshot. The last force average may precede it by one force update. |
+| mega_offset_ns, sample_monotonic_ns, sample_ros_ns, estimated_delay_ms | The host removes the nominal 58-byte UART transmission duration and takes the minimum offset over 30 s. The sample time is an estimate with residual USB, oscillator and scheduling error. Use sample_ros_ns for matching other ROS messages. With simulated time the estimate in ROS units is blank and matching uses ros_time_ns. |
+| pulse_count, last_rise_us | Total emitted STEP rising edges in both directions and raw timestamp of the last edge. These measure the driver input. The motor has no encoder. |
+| pulse_hz, pulse_window_hz | STEP rate between last edges of adjacent active frames when possible, otherwise the count divided by packet spacing. The second field always uses packet spacing. Both start blank. Very slow rates can alternate between zero and a single-pulse interval. |
+| tcp_ros_ns, tcp_skew_ms | Transform timestamp and signed difference from the requested sample time. The GUI requests world → probe_tcp at that time with zero wait. If interpolation is unavailable it accepts a latest transform within 100 ms. Missing or stale TF leaves robot fields blank. |
+| tcp_x_mm, tcp_y_mm, tcp_z_mm | Tool position in world coordinates from live TF. Verify the frame and calibration before interpreting results. |
+| tcp_vx_mm_s, tcp_vy_mm_s, tcp_vz_mm_s, tcp_speed_mm_s, tcp_window_ms | Velocity components and magnitude from measured TF position differences over a trailing window targeting 200 ms. Initial and disconnected samples have no speed until enough data accumulates. |
+
+### Optional bag
+
+Select **ROS bag** before starting the CSV. The GUI launches the Jazzy ros2 bag recorder on the selected physical domain. It requests /syringe/record, /syringe/status, /joint_states, /tf, /tf_static and /clock. Only available topics contribute messages. GUI-only events stay in the CSV. The adjacent .bag directory and .bag.log share the CSV basename. Allow discovery time before motion. Stopping CSV requests a graceful bag shutdown in the background. Check the toolbar and verify topic counts with `ros2 bag info <bag-directory>`. An absent or failed bag process does not stop the CSV. Data published before the bag subscribers connect may be missing.
 
 Events include GUI commands and console output, serial commands and responses, marks, switch transitions, faults, stops and print lifecycle messages. Periodic heartbeat exchanges are omitted. Records cover the connected console and instrumented nodes, not unrelated ROS traffic. Watch for telemetry gaps. Stopping the log does not stop motion.
 
@@ -37,5 +58,5 @@ Events include GUI commands and console output, serial commands and responses, m
 
 - Trigger services under `/syringe/` are `seek_top`, `seek_bottom`, `clear_travel`, `tare` and `stop`. Seek responses wait for completion. The exclusive backend keeps sending heartbeats while another callback can stop the pump.
 - `/syringe/force` uses `syringe_interfaces/srv/ForceControl`. Set calibrate for a known load or specify millinewtons, max_hz and duration_ms for experimental push-only PI. Gains are provisional, 20 Hz/N and 10 Hz/(N·s). Verify them on a fixture first. Zero requested rate suppresses pulses. The feedback variable is force. No barrel diameter or pressure estimate is assumed.
-- `/syringe/record` carries JSON pairs of host nanoseconds and line text in std_msgs/String. The GUI has no direct serial access. `/syringe/status` retains the legacy state and fault contract.
+- `/syringe/record` carries JSON arrays of host nanoseconds, line text and timing metadata (legacy two-item arrays are accepted by the GUI) in std_msgs/String. The GUI has no direct serial access. `/syringe/status` retains the legacy state and fault contract.
 - Offline tests run with `python3 -m unittest discover -s tests` in the repository. The firmware test uses simulated pins and a clock. Verify real pulse timing, both interlocks, loss of USB, overload response, ADC readings, the physical stop and CSV continuity before any loaded run.

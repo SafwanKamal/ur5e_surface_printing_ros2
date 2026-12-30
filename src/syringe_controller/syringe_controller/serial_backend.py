@@ -376,7 +376,8 @@ class SerialBackend:
 
         try:
             while not self.shutdown.is_set():
-                data = self.port.read(256)
+                # Do not hold a complete frame for the 50 ms serial timeout.
+                data = self.port.read(min(256, getattr(self.port, "in_waiting", 0) or 1))
 
                 if not data:
                     continue

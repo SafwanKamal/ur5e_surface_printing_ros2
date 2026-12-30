@@ -55,6 +55,7 @@ unsigned long target_rate_hz = 0;
 float actual_rate_hz = 0.0f;
 long commanded_move_steps = 0;
 long position_steps = 0;
+uint32_t emitted_pulses = 0, last_rise_us = 0;
 // Only CYCLE skips acceleration. Count both legs toward the finite total.
 unsigned long push_steps, retract_steps, leg_left, cycle_started_ms;
 bool pushing, print_cycle;
@@ -333,6 +334,8 @@ void serviceMotion() {
     if (!allowEdge() || (pressure && actual_rate_hz < 1)) return;
     digitalWrite(PULSE_PIN, HIGH);
     pulse_is_high = true;
+    last_rise_us = micros();
+    ++emitted_pulses;  // Count STEP rising edges in both directions.
     position_steps += direction_sign;
     if (motion_mode == MotionMode::CYCLE) --leg_left;
     if (motion_mode == MotionMode::FINITE || motion_mode == MotionMode::CYCLE) {
@@ -414,7 +417,7 @@ void setup() {
   Serial.begin(BAUD_RATE);
   delay(300);
   initSensors();
-  Serial.println(F("READY SYRINGE_STEPPER_RAMP_ENABLE_V7"));
+  Serial.println(F("READY SYRINGE_STEPPER_RAMP_ENABLE_V7_1"));
   printStatus();
 }
 void loop() {

@@ -14,7 +14,7 @@ bool seen(const char* s) { return Serial.output.find(s)!=std::string::npos; }
 int main() {
   pins[12]=pins[11]=HIGH;
   setup(); tick();
-  assert(seen("ENABLE_V7"));
+  assert(seen("ENABLE_V7_1"));
   send("MOVE -1 100"); assert(seen("REJECT REFERENCE"));
   send("BOTTOM"); assert(seen("REJECT FORCE"));
   adc=200; send("TARE");tick(100);assert(!tared);
@@ -47,5 +47,9 @@ int main() {
   pins[12]=HIGH;
   pins[11]=LOW;send("TOP");tick(230);send("PING");tick(210);
   assert(seen("FAULT SEEK_TRAVEL_OR_STUCK"));
+  // Emit a real packed frame for the Python transport test.
+  Serial.output.clear(); fake_us+=60000; emitted_pulses=0xfffffff0UL;
+  position_steps=-123; force_n=-1.25f; counts=100.5f; telemetry();
+  assert(Serial.output.size()==57); std::cout<<Serial.output;
   std::cout<<"V7 hardware shim passed\n";
 }

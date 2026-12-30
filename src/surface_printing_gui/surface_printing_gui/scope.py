@@ -8,7 +8,13 @@ LANES = [('force_N', 'Force · N', '#007b73'), ('depth_steps', 'Depth · steps',
          ('top', 'Top · D12', '#ac551b'), ('bottom', 'Bottom · D11', '#863e91')]
 
 
-def draw(canvas, points, events, end, seconds):
+PULSE = ('pulse_hz', 'STEP · Hz', '#824599')
+TCP = [('tcp_speed_mm_s', 'TCP · mm/s', '#b34133'),
+       ('tcp_x_mm', 'X · mm', '#0067ab'), ('tcp_y_mm', 'Y · mm', '#008563'),
+       ('tcp_z_mm', 'Z · mm', '#984687')]
+
+
+def draw(canvas, points, events, end, seconds, view='Auto'):
     canvas.delete('all')
     w, h = canvas.winfo_width(), canvas.winfo_height()
     if w < 250 or h < 150:
@@ -27,31 +33,41 @@ def draw(canvas, points, events, end, seconds):
         if start <= t <= end:
             canvas.create_line(x(t), 6, x(t), base, fill='#d9a23d', dash=(3, 5))
     rows = [(t, d) for t, d in points if start <= t <= end]
-    for i, (key, label, color) in enumerate(LANES):
-        hi_y = base*(0, .34, .68, .84)[i]+10
-        lo_y = base*(.34, .68, .84, 1)[i]-10
-        values = [d[key] for _, d in rows if d[key] != '']
-        low, high = (0, 1) if i >= 2 or not values else (min(values), max(values))
+    lanes = LANES.copy()
+    if any('pulse_hz' in d for _, d in rows):
+        lanes.insert(2, PULSE)
+    if view == 'TCP' or (view == 'Auto' and any('tcp_ros_ns' in d for _, d in rows)):
+        lanes = lanes[:3] + TCP if view == 'TCP' else lanes + TCP
+    for i, (key, label, color) in enumerate(lanes):
+        binary = key in ('top', 'bottom')
+        hi_y = base*i/len(lanes)+8
+        lo_y = base*(i+1)/len(lanes)-8
+        values = [d[key] for _, d in rows if d.get(key, '') != '']
+        low, high = (0, 1) if binary or not values else (min(values), max(values))
         if high == low:
             high += 1
             low -= 1
         canvas.create_text(9, hi_y+4, text=label, anchor='w', fill=color)
-        value = values[-1] if rows and rows[-1][1][key] != '' else '—'
-        canvas.create_text(9, lo_y-4, text=str(value), anchor='w', fill=color)
+        value = values[-1] if rows and rows[-1][1].get(key, '') != '' else '—'
+        canvas.create_text(9, lo_y-4, text=f"{value:.3f}" if isinstance(value, float) else str(value), anchor='w', fill=color)
+        if not values:
+            continue
         for y, v in ((hi_y, high), (lo_y, low)):
             canvas.create_text(left-6, y, text=f'{v:g}', anchor='e', fill='#657586')
             canvas.create_line(left, y, right, y, fill='#e9eef3')
         path = []
         prev = None
         for t, data in rows:
-            v = data[key]
+            v = data.get(key, '')
+            if key.startswith('tcp_'):
+                t += data.get('tcp_skew_ms', 0)/1000
             if v == '' or (prev is not None and t-prev > .5):
                 if len(path) >= 4:
                     canvas.create_line(*path, fill=color, width=2)
                 path = []
             if v != '':
                 y = lo_y - (lo_y-hi_y)*(v-low)/(high-low)
-                if i >= 2 and path:
+                if binary and path:
                     path.extend((x(t), path[-1]))
                 path.extend((x(t), y))
             prev = t
@@ -66,12 +82,15 @@ class Scope:
         self.app = app
         self.win = tk.Toplevel(app.root)
         self.win.title('Syringe • live data and events')
-        self.win.geometry('980x680')
+        self.win.geometry('1060x800')
         self.win.protocol('WM_DELETE_WINDOW', self.win.withdraw)
         bar = ttk.Frame(self.win, padding=10)
         bar.pack(fill='x')
         self.state = tk.StringVar()
         ttk.Label(bar, textvariable=self.state).pack(side='left')
+        self.view = tk.StringVar(value='Auto')
+        ttk.Combobox(bar, textvariable=self.view, values=('Auto', 'Pump', 'TCP'),
+                     state='readonly', width=6).pack(side='right', padx=6)
         self.seconds = tk.StringVar(value='30')
         ttk.Combobox(bar, textvariable=self.seconds, values=('12', '30', '60', '120', '300'),
                      state='readonly', width=5).pack(side='right')
@@ -91,11 +110,11 @@ class Scope:
 
     def refresh(self):
         rec = self.app.rec
-        now = time.time()
-        status = 'Live' if now-rec.last < 1 else 'No live data'
+        now = rec.plot_time()
+        status = 'Live' if time.monotonic()-rec.last < 1 else 'No live data'
         self.state.set(status + (f'   ● Recording   {rec.count:,} samples' if rec.file else '   Preview'))
         if self.win.winfo_viewable() and not self.freeze.get():
-            draw(self.canvas, rec.samples, rec.events, now, int(self.seconds.get()))
+            draw(self.canvas, rec.samples, rec.events, now, int(self.seconds.get()), self.view.get())
             last = rec.events[-1] if rec.events else None
             if self.previous != last:
                 self.list.delete(0, 'end')

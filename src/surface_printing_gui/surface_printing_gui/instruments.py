@@ -12,6 +12,7 @@ class Instruments:
     def instrument_bar(self):
         self.rec = Recorder()
         self.scope = None
+        self.bag_enabled = tk.BooleanVar(value=False)
         self.sensor_text = tk.StringVar(value='Select physical mode to connect to V7.')
         self.logger_text = tk.StringVar()
         bar = ttk.Frame(self.root, padding=(14, 2, 14, 4))
@@ -20,6 +21,8 @@ class Instruments:
                                         command=lambda: self.guard(self.toggle_record))
         self.record_button.pack(side='left')
         ttk.Button(bar, text='Live graph', command=self.show_scope).pack(side='left', padx=8)
+        self.bag_check = ttk.Checkbutton(bar, text='ROS bag', variable=self.bag_enabled)
+        self.bag_check.pack(side='left', padx=(0, 10))
         ttk.Label(bar, textvariable=self.logger_text).pack(side='left')
 
     def show_scope(self):
@@ -37,7 +40,7 @@ class Instruments:
             messagebox.showinfo('Recording saved', f'{self.rec.count} samples plus events\n{dest}')
         else:
             self.poll_instruments()
-            self.rec.begin()
+            self.rec.begin(bag=self.bag_enabled.get())
             self.log('Logger', f'Writing {self.rec.path}')
         self.poll_instruments()
 
@@ -54,8 +57,9 @@ class Instruments:
         rec.drain()
         active = rec.file is not None
         self.record_button.configure(text='Stop & save CSV' if active else 'Start CSV log')
+        self.bag_check.configure(state='disabled' if active else 'normal')
         d = rec.latest
-        if time.time()-rec.last > 1:
+        if time.monotonic()-rec.last > 1:
             summary = 'No live V7 data' if domain is not None else 'Mock mode • events only'
             self.sensor_text.set(summary)
         else:
@@ -70,6 +74,11 @@ class Instruments:
                                  f"       Bottom D11   {'ON' if d['bottom'] else 'off'}   "
                                  f"{span if d['bottom_marked'] else 'unmarked'}      ADC {d['adc_counts']:.1f}")
         prefix = f'● Recording {rec.count:,}   |   ' if active else ''
+        if 'pulse_hz' in d and d['pulse_hz'] != '' and time.monotonic()-rec.last < 1:
+            summary += f"    •    {d['pulse_hz']:.1f} Hz"
+            summary += '    •    TCP live' if 'tcp_ros_ns' in d else '    •    Syringe only'
+        if rec.bag or rec.bag_error:
+            prefix += (rec.bag.poll() if rec.bag else rec.bag_error)+'   |   '
         self.logger_text.set('CSV error: '+rec.error if rec.error else prefix+summary)
 
     def instrument_card(self, parent):
@@ -94,7 +103,7 @@ class Instruments:
 
     def instrument(self, key):
         s = self.session()
-        if s.simulation or self.rec.domain != s.domain or time.time()-self.rec.last > 1:
+        if s.simulation or self.rec.domain != s.domain or time.monotonic()-self.rec.last > 1:
             raise ValueError('Connect to live V7 in physical mode first.')
         moving = key in ('seek_top', 'seek_bottom', 'press')
         if self.rec.latest['mode'] != 'idle':
@@ -120,7 +129,7 @@ class Instruments:
         note = ('\nConfirm free stroke, direction, working switches and independent power stop.' if moving else '')
         if not messagebox.askyesno('V7 syringe', prompts[key]+note, default='no'):
             return
-        if self.session() != s or time.time()-self.rec.last > 1:
+        if self.session() != s or time.monotonic()-self.rec.last > 1:
             raise ValueError('Session or telemetry changed. Check the pump.')
         self.run('Pump '+key, ['ros2', 'service', 'call', '/syringe/'+service, typ, args],
                  session=s, kind='motion' if moving else 'command')

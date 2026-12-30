@@ -198,13 +198,29 @@ void telemetry() {
               | (tared<<4) | (sensor_ok<<5);
   if (millis()-last_tx < 50 && flags == old_flags) return;
   if (Serial.availableForWrite() < 62) return;
-  char buf[64];
+  // U + fixed-width hex. 58 bytes including CRLF. Avoid printf/division jitter.
+  const uint32_t us = micros();
   long depth = have_top ? top_pos-position_steps :
                have_bottom && span ? span+bottom_pos-position_steps : -1;
-  int len = snprintf(buf,sizeof(buf),"S %lu %ld %ld %ld %ld %ld %d %d",
-      (unsigned long)millis(), position_steps, depth, span, lround(counts*10), lround(force_n*1000),
-      flags, seeking ? (seeking == TOP ? 5 : 6) : pressure ? 7 : (int)motion_mode);
-  if (len > 0 && len <= 60) {
-    Serial.println(buf); last_tx = millis(); old_flags = flags;
-  }
+  char buf[57] = {'U'};
+  char* cursor = buf+1;
+  auto hexField = [&cursor](uint32_t value, uint8_t digits) {
+    while (digits) {
+      uint8_t nibble = (value >> (4 * --digits)) & 15;
+      *cursor++ = nibble < 10 ? '0'+nibble : 'A'+nibble-10;
+    }
+  };
+  hexField(us,8);
+  hexField(emitted_pulses,8);
+  hexField(position_steps,8);
+  hexField(depth,4);
+  hexField(span,4);
+  hexField(lround(counts*10),4);
+  hexField(lround(force_n*1000),8);
+  hexField(flags,2);
+  hexField(seeking ? (seeking == TOP ? 5 : 6) : pressure ? 7 : (int)motion_mode,1);
+  hexField(last_rise_us,8);
+  *cursor = 0;
+  Serial.println(buf);
+  last_tx = millis(); old_flags = flags;
 }

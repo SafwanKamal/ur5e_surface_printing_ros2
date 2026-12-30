@@ -37,6 +37,7 @@ from syringe_interfaces.srv import (
     ForceControl,
 )
 
+from .timing import MegaClock
 from .cycles import V4, V5, V6, V7, MANUAL_LIMIT_S, cycle_command
 from .calibration import Calibration
 from .serial_backend import SerialBackend
@@ -101,6 +102,7 @@ class SyringeSerialNode(Node):
             )
 
         self.group = ReentrantCallbackGroup()
+        self.mega_clock = MegaClock(int(parameter("baud_rate")))
         self.last_sample = None
         self.lost_records = 0
         self.lines = queue.Queue(maxsize=1000)
@@ -137,8 +139,11 @@ class SyringeSerialNode(Node):
                     if line.strip() in (b"READY SYRINGE_DEMO_V1",
                                         b"READY SYRINGE_STEPPER_RAMP_ENABLE_V3",
                                         f"READY {V4}".encode(), f"READY {V5}".encode(),
-                                        f"READY {V6}".encode(), f"READY {V7}".encode()):
+                                        f"READY {V6}".encode(), f"READY {V7}".encode(),
+                                        f"READY {V7}_1".encode()):
                         protocol = line.strip().decode().split()[1]
+                        if protocol == V7 + "_1":
+                            protocol = V7  # same V7 commands and interlocks
                         ready = True
 
                 if len(pending) > 4096:
@@ -285,29 +290,42 @@ class SyringeSerialNode(Node):
 
     def _status(self, line):
         try:
-            self.lines.put_nowait((time.time_ns(), line))
+            clock = self.get_clock()
+            self.lines.put_nowait((time.time_ns(), line, time.monotonic_ns(),
+                                   clock.now().nanoseconds, not clock.ros_time_is_active))
         except queue.Full:
             self.lost_records += 1
 
     def _publish(self):
         if self.lost_records:
             lost, self.lost_records = self.lost_records, 0
-            self.records.publish(String(data=json.dumps([time.time_ns(), f"RECORDS_LOST {lost}"])))
+            self.records.publish(String(data=json.dumps([time.time_ns(), f"RECORDS_LOST {lost}", dict(monotonic_ns=time.monotonic_ns(), ros_time_ns=self.get_clock().now().nanoseconds)])))
         for _ in range(100):
             try:
-                stamp, line = self.lines.get_nowait()
+                stamp, line, mono, ros, system_rate = self.lines.get_nowait()
             except queue.Empty:
                 break
 
+            meta = dict(monotonic_ns=mono, ros_time_ns=ros)
+            if line.startswith("READY "):
+                self.mega_clock.reset()
+                self.last_sample = None
+            if line.startswith("U"):
+                try:
+                    line, timing = self.mega_clock.decode(line, mono, ros, system_rate)
+                    meta.update(timing)
+                except ValueError as exc:
+                    self.last_sample = None
+                    line = "TELEMETRY_ERROR " + str(exc)
             if line.startswith("S "):
                 try:
                     parts = line.split()
                     flags = int(parts[7])
-                    self.last_sample = (stamp, flags, int(parts[3]), int(parts[4]), int(parts[6]))
+                    self.last_sample = (mono, flags, int(parts[3]), int(parts[4]), int(parts[6]))
                 except (ValueError, IndexError):
                     self.last_sample = None
             if line != "PONG":
-                self.records.publish(String(data=json.dumps([stamp, line])))
+                self.records.publish(String(data=json.dumps([stamp, line, meta])))
             if line.startswith(("S ", "TX ")):
                 continue
             self.publisher.publish(
@@ -349,7 +367,7 @@ class SyringeSerialNode(Node):
 
         if self.backend.protocol == V7:
             sample = self.last_sample
-            if not sample or time.time_ns()-sample[0] > 500_000_000:
+            if not sample or time.monotonic_ns()-sample[0] > 500_000_000:
                 response.message += "; V7 unavailable: stale telemetry"
             else:
                 _, flags, depth, span, mn = sample
