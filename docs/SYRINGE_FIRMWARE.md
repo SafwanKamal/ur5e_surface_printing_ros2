@@ -1,5 +1,7 @@
 # Syringe firmware
 
+For the two switches and FX29, use the [V7 guide](SYRINGE_V7.md) and the separate syringe_v7 sketch.
+
 ## Push/retract cycles on Mega 2560 (V6)
 
 1. With the pump disconnected from power, close the syringe controller and

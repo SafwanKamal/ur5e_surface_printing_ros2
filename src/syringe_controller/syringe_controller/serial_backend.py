@@ -3,9 +3,9 @@
 import threading
 import time
 
-from .cycles import V4, V5, V6, MANUAL_LIMIT_S
+from .cycles import V4, V5, V6, V7, MANUAL_LIMIT_S
 
-STEPPER_PROTOCOLS = ("SYRINGE_STEPPER_RAMP_ENABLE_V3", V4, V5, V6)
+STEPPER_PROTOCOLS = ("SYRINGE_STEPPER_RAMP_ENABLE_V3", V4, V5, V6, V7)
 
 
 class SerialBackend:
@@ -39,6 +39,7 @@ class SerialBackend:
 
         self.expected_ack = None
         self.acked = False
+        self.rejection = ""
 
         self.done = False
         self.stopped = False
@@ -123,6 +124,8 @@ class SerialBackend:
             payload = (command + "\n").encode("ascii")
 
             with self.write_lock:
+                if command != "PING":
+                    self.status("TX " + command)
                 written = self.port.write(payload)
 
                 if written != len(payload):
@@ -141,6 +144,7 @@ class SerialBackend:
         ignore_fault=False,
     ):
         with self.cv:
+            self.rejection = ""
             self.expected_ack = expected
             self.acked = False
 
@@ -150,7 +154,7 @@ class SerialBackend:
         deadline = time.monotonic() + self.ack_timeout
 
         with self.cv:
-            while not self.acked:
+            while not self.acked and not self.rejection:
                 if self.shutdown.is_set():
                     break
 
@@ -176,7 +180,7 @@ class SerialBackend:
                 if self.owner is not None or self.moving or self.fault:
                     return False
             if self.protocol in STEPPER_PROTOCOLS:
-                # V3–V6 have fixed watchdogs and no WATCHDOG command.
+                # V3–V7 have fixed watchdogs and no WATCHDOG command.
                 return True
             for command in ("WATCHDOG TIMEOUT 1500", "WATCHDOG ON"):
                 if not self._ack(command, "WATCHDOG"):
@@ -195,7 +199,7 @@ class SerialBackend:
                 ):
                     return False
 
-                self.feedback_timeout = (1.5 if command.startswith(("CYCLE ", "CYCLE_RUN ")) else
+                self.feedback_timeout = (1.5 if command.startswith(("CYCLE ", "CYCLE_RUN ", "TOP", "BOTTOM", "PRESS ")) else
                                          20.0 if self.protocol in STEPPER_PROTOCOLS else 1.0)
                 self.moving = True
                 self.last_rx = time.monotonic()
@@ -217,6 +221,11 @@ class SerialBackend:
 
                 return accepted
 
+            if self.rejection:
+                with self.cv:
+                    self.moving = False
+                return False
+
             # A missing ACK does not prove that motion never started.
             self.fail(
                 "Start failed or acknowledgment timed out; "
@@ -226,6 +235,32 @@ class SerialBackend:
             self._stop_locked()
 
             return False
+
+    def instrument(self, command, timeout):
+        """Reserve through switch contact or PI completion. STOP remains independent."""
+        if self.protocol != V7:
+            return False, "Requires Mega V7"
+        owner = ("instrument", object())
+        if not self.reserve(owner):
+            return False, self.snapshot()["fault"] or "Pump busy"
+        try:
+            if not self.start(command, owner):
+                return False, self.rejection or self.snapshot()["fault"] or "Stopped"
+            if command.split()[0] in ("TARE", "CAL", "CLEARTRAVEL"):
+                with self.cv:
+                    self.moving = False
+                return True, command + " completed"
+            with self.cv:
+                self.cv.wait_for(lambda: self.done or self.stopped or self.fault or
+                                 self.shutdown.is_set(), timeout=timeout)
+                if self.done and not self.fault and not self.stop_requested:
+                    return True, command + " completed"
+                if self.stopped or self.fault:
+                    return False, self.fault or "Stopped"
+            self.stop(owner)
+            return False, "Instrument timeout or shutdown"
+        finally:
+            self.release(owner)
 
     def renew(self):
         with self.cv:
@@ -255,7 +290,7 @@ class SerialBackend:
                 self.stops_pending -= 1
 
     def _stop_locked(self):
-        # V3–V6 STOP for ordinary motion means ramp-down (ACK STOPPING). ESTOP is its immediate stop.
+        # V3–V7 STOP for ordinary motion means ramp-down (ACK STOPPING). ESTOP is its immediate stop.
         command = "ESTOP" if self.protocol in STEPPER_PROTOCOLS else "STOP"
         acknowledged = self._ack(
             command,
@@ -297,7 +332,9 @@ class SerialBackend:
         with self.cv:
             kind = fields[0]
 
-            if kind == "ACK" and len(fields) >= 2:
+            if kind == "REJECT" and self.protocol == V7 and self.expected_ack:
+                self.rejection = line
+            elif kind == "ACK" and len(fields) >= 2:
                 if fields[1] == self.expected_ack:
                     self.acked = True
 

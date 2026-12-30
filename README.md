@@ -1,5 +1,7 @@
 # UR5e Surface Printing ROS 2
 
+**V7 for the instrumented Mega** — [Build, calibrate and record an experiment](docs/SYRINGE_V7.md). The V6 sketch below remains available for rollback.
+
 > ROS 2 Jazzy + MoveIt 2 research workspace for curved-surface path generation, UR5e planning, custom tool integration, RealSense point-cloud processing, RViz visualization, mock execution, and physical-robot bring-up.
 
 [![ROS 2](https://img.shields.io/badge/ROS%202-Jazzy-22314E?logo=ros)](https://docs.ros.org/en/jazzy/)

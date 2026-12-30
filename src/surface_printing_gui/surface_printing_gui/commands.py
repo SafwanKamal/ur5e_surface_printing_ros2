@@ -338,6 +338,8 @@ def action_outcome(name, lines):
             return f'pump goal {status[-1]}' + (f' – {message[-1]}' if message else '')
         if not status:
             return 'pump goal result unknown; check the syringe status'
+    elif name.startswith('Pump ') and 'success=False' in text:
+        return 'V7 command rejected or interrupted. Check the controller log.'
     elif name.startswith('STOP request') and re.search(r'success=False', text):
         message = re.findall(r"message='([^']*)'", text)
         return 'STOP NOT CONFIRMED' + (f' – {message[-1]}' if message else '') + '; use the physical stops'

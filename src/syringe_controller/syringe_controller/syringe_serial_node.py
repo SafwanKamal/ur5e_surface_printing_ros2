@@ -2,6 +2,7 @@
 
 """Pulse and volume APIs sharing one exclusive serial backend."""
 
+import json
 import math
 import queue
 import time
@@ -33,9 +34,10 @@ from syringe_interfaces.srv import (
     SetExtrusion,
     StartCyclicExtrusion,
     SetFlow,
+    ForceControl,
 )
 
-from .cycles import V4, V5, V6, MANUAL_LIMIT_S, cycle_command
+from .cycles import V4, V5, V6, V7, MANUAL_LIMIT_S, cycle_command
 from .calibration import Calibration
 from .serial_backend import SerialBackend
 from .motion_profile import move_duration
@@ -99,6 +101,8 @@ class SyringeSerialNode(Node):
             )
 
         self.group = ReentrantCallbackGroup()
+        self.last_sample = None
+        self.lost_records = 0
         self.lines = queue.Queue(maxsize=1000)
 
         self.publisher = self.create_publisher(
@@ -133,7 +137,7 @@ class SyringeSerialNode(Node):
                     if line.strip() in (b"READY SYRINGE_DEMO_V1",
                                         b"READY SYRINGE_STEPPER_RAMP_ENABLE_V3",
                                         f"READY {V4}".encode(), f"READY {V5}".encode(),
-                                        f"READY {V6}".encode()):
+                                        f"READY {V6}".encode(), f"READY {V7}".encode()):
                         protocol = line.strip().decode().split()[1]
                         ready = True
 
@@ -147,9 +151,11 @@ class SyringeSerialNode(Node):
                     "Arduino did not send a supported READY banner; "
                     "close Serial Monitor/other controllers, check USB, "
                     "then reset the Mega while this launch is waiting. "
-                    "Supported firmware: stepper V6, V5, V4, V3 and DEMO_V1"
+                    "Supported firmware: stepper V7, V6, V5, V4, V3 and DEMO_V1"
                 )
 
+            if protocol == V7 and self.cal.extrusion_direction != -1:
+                raise ValueError("V7 requires extrusion_direction -1")
             self.backend = SerialBackend(
                 port,
                 float(parameter("ack_timeout_sec")),
@@ -174,6 +180,15 @@ class SyringeSerialNode(Node):
 
             raise
 
+        self.records = self.create_publisher(String, "syringe/record", 500)
+        self.instrument_services = [
+            self.create_service(Trigger, "syringe/" + name, self._instrument(command),
+                                callback_group=self.group)
+            for name, command in (("seek_top", "TOP"), ("seek_bottom", "BOTTOM"), ("tare", "TARE"),
+                                  ("clear_travel", "CLEARTRAVEL"))
+        ]
+        self.force_service = self.create_service(
+            ForceControl, "syringe/force", self._force, callback_group=self.group)
         self.timer = self.create_timer(
             0.05,
             self._publish,
@@ -250,19 +265,51 @@ class SyringeSerialNode(Node):
             f"({protocol}; direct MOVE steps Hz; pulse and volume APIs)"
         )
 
+    def _instrument(self, command):
+        def run(request, response):
+            response.success, response.message = self.backend.instrument(command, 140)
+            self._status("RESULT " + response.message)
+            return response
+        return run
+
+    def _force(self, request, response):
+        mn, hz, ms = request.millinewtons, request.max_hz, request.duration_ms
+        if not 0 < mn < 40000 or (not request.calibrate and
+                not (1 <= hz <= self.cal.maximum_step_rate_hz and 1 <= ms <= 1000000)):
+            response.success, response.message = False, "Invalid force, duration or rate"
+        else:
+            command = f"CAL {mn}" if request.calibrate else f"PRESS {mn} {hz} {ms}"
+            response.success, response.message = self.backend.instrument(command, ms / 1000 + 3)
+        self._status("RESULT " + response.message)
+        return response
+
     def _status(self, line):
         try:
-            self.lines.put_nowait(line)
+            self.lines.put_nowait((time.time_ns(), line))
         except queue.Full:
-            pass
+            self.lost_records += 1
 
     def _publish(self):
+        if self.lost_records:
+            lost, self.lost_records = self.lost_records, 0
+            self.records.publish(String(data=json.dumps([time.time_ns(), f"RECORDS_LOST {lost}"])))
         for _ in range(100):
             try:
-                line = self.lines.get_nowait()
+                stamp, line = self.lines.get_nowait()
             except queue.Empty:
                 break
 
+            if line.startswith("S "):
+                try:
+                    parts = line.split()
+                    flags = int(parts[7])
+                    self.last_sample = (stamp, flags, int(parts[3]), int(parts[4]), int(parts[6]))
+                except (ValueError, IndexError):
+                    self.last_sample = None
+            if line != "PONG":
+                self.records.publish(String(data=json.dumps([stamp, line])))
+            if line.startswith(("S ", "TX ")):
+                continue
             self.publisher.publish(
                 String(data=line)
             )
@@ -300,11 +347,19 @@ class SyringeSerialNode(Node):
                 "; fault remains latched: " + fault
             )
 
+        if self.backend.protocol == V7:
+            sample = self.last_sample
+            if not sample or time.time_ns()-sample[0] > 500_000_000:
+                response.message += "; V7 unavailable: stale telemetry"
+            else:
+                _, flags, depth, span, mn = sample
+                if flags not in (52, 56, 60) or not 0 < depth < span or mn >= 40000:
+                    response.message += "; V7 unavailable: check tare, references, force and free travel"
         return response
 
     def _cyclic(self, request, response):
         try:
-            if self.backend.protocol not in (V5, V6):
+            if self.backend.protocol not in (V5, V6, V7):
                 raise ValueError("Cyclic printing requires Mega V5 or newer firmware")
             a, b = request.push_steps, request.retract_steps
             if not (1 <= a <= 500000 and 1 <= b <= 500000 and
@@ -484,7 +539,7 @@ class SyringeSerialNode(Node):
                 "action",
             ):
                 message = (
-                    self.backend.snapshot()["fault"]
+                    self.backend.snapshot()["fault"] or self.backend.rejection
                     or "Movement stopped before starting"
                 )
 

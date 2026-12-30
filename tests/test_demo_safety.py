@@ -191,7 +191,7 @@ class DemoSafety(unittest.TestCase):
                 return params.get(key,default)
             result=NS(status=4,result=NS(error_code=NS(val=1)))
             goal=NS(accepted=True,get_result_async=lambda:result,add_done_callback=lambda f:None)
-            n=NS(parameter=parameter,fresh_joints=lambda:None,scale=1.,
+            n=NS(record=Mock(),parameter=parameter,fresh_joints=lambda:None,scale=1.,
                  scale_received=time.monotonic(),motion_seen=True,late_goal=lambda f:None,
                  frequency=Mock(),flow=Mock(),stop=Mock(),robot=Mock(),tick=Mock(),
                  wait=lambda response,timeout:response,effective_flow=0.,get_logger=lambda:Mock())
@@ -199,6 +199,7 @@ class DemoSafety(unittest.TestCase):
             n.stop.call_async.return_value=NS(success=True)
             n.frequency.call_async.return_value=NS(success=True)
             run(n)
+            self.assertEqual([v.args[0].split()[0] for v in n.record.call_args_list], ["TRAJECTORY_ACCEPTED", "EXTRUSION_STARTED", "COMPLETED"])
             req=n.frequency.call_async.call_args.args[0]
             self.assertEqual(vars(req),dict(enabled=True,direction=-1,step_rate_hz=200.))
             n.flow.call_async.assert_not_called()

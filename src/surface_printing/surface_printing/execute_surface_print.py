@@ -1,4 +1,5 @@
 """Bounded demonstration with leased frequency or calibrated-flow extrusion."""
+import json
 import math
 import signal
 import time
@@ -45,6 +46,7 @@ class PrintNode(WorkNode):
         self.extrusion_direction=-1
         self.speed_tracker=None
         self.last_speed_log=0.
+        self.records = self.create_publisher(String, '/syringe/record', 50)
         self.keepalive=self.create_publisher(Empty,'/syringe/flow_keepalive',10)
         self.status_sub=self.create_subscription(String,'/syringe/status',self.status,10)
         self.scale_sub=self.create_subscription(Float64,
@@ -61,6 +63,9 @@ class PrintNode(WorkNode):
             SwitchController,'/controller_manager/switch_controller')
         self.controller_list=self.create_client(
             ListControllers,'/controller_manager/list_controllers')
+
+    def record(self, text):
+        self.records.publish(String(data=json.dumps([time.time_ns(), 'PRINT ' + text])))
 
     def abort(self, request, response):
         self.error='Operator requested stop'
@@ -330,6 +335,8 @@ def run(node):
         if 'fault' in getattr(stopped, 'message', '').lower():
             raise RuntimeError('Syringe is faulted before robot motion: '+stopped.message)
         if extrude:
+            if 'V7 unavailable' in getattr(stopped, 'message', ''):
+                raise RuntimeError(stopped.message)
             node.cycle_timeout_ms=math.ceil(1000*min(max_seconds,actual_estimate+5.))
             extrusion_client,probe=extrusion_request(node,flow)
             if not extrusion_client.wait_for_service(timeout_sec=5):
@@ -347,6 +354,7 @@ def run(node):
     node.goal_future=node.robot.send_goal_async(goal); node.goal_future.add_done_callback(node.late_goal)
     node.robot_goal=node.wait(node.goal_future,5)
     if not node.robot_goal.accepted: raise RuntimeError('MoveIt rejected trajectory')
+    node.record('TRAJECTORY_ACCEPTED ' + setting)
     node.result_future=node.robot_goal.get_result_async()
     if extrude:
         # Action acceptance alone does not prove movement. Await measured progress.
@@ -364,6 +372,7 @@ def run(node):
         if not response.success: raise RuntimeError(response.message)
         if not node.frequency_mode:
             node.effective_flow=response.effective_flow_ml_per_min
+        node.record('EXTRUSION_STARTED ' + setting)
         node.extruding=True; node.flow_started=flow_requested; node.last_ping=0
         budget(actual_estimate+3.,node.effective_flow)
         node.tick()
@@ -396,6 +405,7 @@ def run(node):
         if measured.get('measured_max_exceeded',False):
             node.get_logger().warning('Measured speed exceeded the planned maximum; '
                                       'report only, print completed')
+    node.record('COMPLETED')
     node.get_logger().info('Demo completed; pump stopped. No automatic retract or travel.')
 
 
@@ -410,6 +420,7 @@ def main(args=None):
         # Ignore further terminal interrupts during bounded cleanup.
         signal.signal(signal.SIGINT,signal.SIG_IGN); signal.signal(signal.SIGTERM,signal.SIG_IGN)
         node.cleanup()
+        node.record(f"ABORTED {e}")
     finally:
         node.destroy_node()
         if rclpy.ok(): rclpy.shutdown()

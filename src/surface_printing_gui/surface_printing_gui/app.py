@@ -19,6 +19,7 @@ from .commands import (Session, PlanGate, PLAN_MAX_AGE_SEC, MAX_DURATION_SEC,
                        failure_reason, integer, number, path, plan, read_plan_info,
                        ros_run, stop_commands)
 from .processes import ProcessManager
+from .instruments import Instruments
 from . import theme
 
 PAGES = ('1  Session', '2  Geometry', '3  Path', '4  Plan & Print', '5  Syringe', '6  Diagnostics', '7  Tool',
@@ -28,7 +29,7 @@ EXPIRY_MARGIN_SEC = 15
 LOG_LIMIT = 3000
 
 
-class PrintingApp:
+class PrintingApp(Instruments):
     def __init__(self, root, workspace=None, pipeline=None):
         self.root = root
         self.root.title('UR5e | Surface Printing Console')
@@ -59,6 +60,7 @@ class PrintingApp:
         self.palette = theme.apply(root)
         self.build_header()
         self.build_toolbar()
+        self.instrument_bar()
         panes = ttk.PanedWindow(root, orient='vertical')
         panes.pack(fill='both', expand=True, padx=12, pady=(0, 4))
         self.notebook = ttk.Notebook(panes)
@@ -868,8 +870,9 @@ class PrintingApp:
 
     def pump_page(self):
         p = self.pages['5  Syringe']
+        self.instrument_card(p)
         pump = self.card(p, 'Manual syringe motion', 'Physical mode only. Steps are driver pulses. '
-                         'The pump has no encoder, pressure feedback or cumulative travel sensor.')
+                         'Position is counted from commanded steps. No encoder is installed.')
         modes = ('Dispense / retract', 'Push / retract cycles')
         mode = self.field(pump, 'pump_mode', 'Mode', modes[0], choices=modes)
         basis = self.field(pump, 'pump_basis', 'Set by', 'Steps', choices=('Steps', 'Time'))
@@ -927,6 +930,7 @@ class PrintingApp:
         for key in ('pump_mode',) + manual + self.cycle_fields:
             self.variables[key].trace_add('write', refresh)
         refresh()
+        self.force_card(p)
         tool = self.card(p, 'Firmware and tool configuration', 'Use the firmware guide for serial tests/watchdog '
                          'controls. The console does not disable watchdogs or change calibration flags. Do not open '
                          'Serial Monitor while ROS owns the port. These reads stop by themselves after a few seconds.')
@@ -1025,7 +1029,7 @@ class PrintingApp:
                     self.sequence += 1
                     self.run(f'STOP request {self.sequence}', ['timeout', '--signal=INT', '--kill-after=2s', '8s', *argv], session=s, stop=True)
             for job in moving:
-                if not pump_only or job.name in ('Pump dispense', 'Pump cycles'):
+                if not pump_only or job.name in ('Pump dispense', 'Pump cycles', 'Pump seek_top', 'Pump seek_bottom', 'Pump press'):
                     self.processes.interrupt(job.name)
             self.log('STOP', 'Requests sent; watch hardware and acknowledgements. Use physical stops if motion continues.', tag='warn')
         except (ValueError, OSError) as exc:
@@ -1127,6 +1131,8 @@ class PrintingApp:
     def log(self, name, text, tag=None):
         text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', text)
         tag = self.classify(name, text, tag)
+        if hasattr(self, 'rec'):
+            self.rec.event(name, text, mark=tag in ('cmd', 'error', 'warn', 'ok') or name == 'STOP')
         self.log_lines.append((name, text, tag))
         if len(self.log_lines) > LOG_LIMIT:
             del self.log_lines[:len(self.log_lines) - LOG_LIMIT]
@@ -1256,6 +1262,7 @@ class PrintingApp:
     def poll(self):
         # Bound work per tick so chatty ROS output cannot starve stop-button events.
         try:
+            self.poll_instruments()
             for _ in range(200):
                 try:
                     event, name, value = self.processes.events.get_nowait()
@@ -1357,6 +1364,9 @@ class PrintingApp:
         self.finish_close()
 
     def finish_close(self):
+        self.rec.stop.set()
+        if self.rec.file:
+            self.rec.finish('GUI closed')
         if self.mock_window:
             self.mock_window.close()
         for handle in (getattr(self, 'poll_after', None), getattr(self, 'clock_after', None)):

@@ -1,0 +1,8 @@
+# calibrate=true measures gain at a known load. Otherwise run bounded PI.
+bool calibrate
+uint32 millinewtons
+uint32 max_hz
+uint32 duration_ms
+---
+bool success
+string message
