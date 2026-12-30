@@ -85,6 +85,8 @@ class Instruments:
         card = self.card(parent, 'V7  /  Travel and force',
                          'Unload the plunger before zeroing. Check both switches by hand. Seek only with the syringe uncoupled.')
         ttk.Label(card, textvariable=self.sensor_text).grid(row=1, column=0, columnspan=3, sticky='w')
+        self.field(card, 'seek_top_hz', 'Top seek frequency (Hz)', '100', numeric=(15, 5000, True))
+        self.field(card, 'seek_bottom_hz', 'Bottom seek frequency (Hz)', '100', numeric=(15, 5000, True))
         self.buttons(card, [('Zero force', lambda: self.instrument('tare')),
                             ('Go to top & mark', lambda: self.instrument('seek_top')),
                             ('Go to bottom & mark', lambda: self.instrument('seek_bottom')),
@@ -111,6 +113,11 @@ class Instruments:
         if key in ('seek_bottom', 'press', 'cal') and not self.rec.latest['tared']:
             raise ValueError('Zero force without load first.')
         service, typ, args = key, 'std_srvs/srv/Trigger', '{}'
+        if key in ('seek_top', 'seek_bottom'):
+            from .commands import integer
+            hz = integer(self.get(key + '_hz'), 'Seek frequency (Hz)', 15, 5000)
+            service, typ = 'seek_limit', 'syringe_interfaces/srv/SeekLimit'
+            args = json.dumps(dict(toward_top=key == 'seek_top', step_rate_hz=hz))
         if key in ('cal', 'press'):
             from .commands import number
             mn = round(number(self.get('force_n'), 'Force', 0, 40)*1000)
@@ -126,6 +133,8 @@ class Instruments:
                    'tare': 'Confirm the plunger is unloaded and zero the force reading.',
                    'press': 'Run closed-loop force control? '+args,
                    'cal': 'Confirm the specified known load is applied. '+args}
+        if service == 'seek_limit':
+            prompts[key] += f'\nTarget frequency: {hz} Hz'
         note = ('\nConfirm free stroke, direction, working switches and independent power stop.' if moving else '')
         if not messagebox.askyesno('V7 syringe', prompts[key]+note, default='no'):
             return

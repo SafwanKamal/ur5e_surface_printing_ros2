@@ -3,7 +3,9 @@
 constexpr int TOP = 1, BOTTOM = -1;
 constexpr uint8_t TOP_PIN = 12, BOTTOM_PIN = 11;
 constexpr long MAX_TRAVEL = 12830;  // verify against free mechanical stroke before commissioning
-constexpr long SEEK_HZ = 100;
+constexpr long DEFAULT_SEEK_HZ = 100;
+constexpr long MIN_SEEK_HZ = 15;  // allow the full stroke within the host runtime limit
+unsigned long seek_timeout_ms = 135000UL;
 constexpr float FORCE_LIMIT = 40.0f; // provisional FX29 limit, verify for the actual fixture
 struct Stored {
   uint32_t magic;
@@ -115,10 +117,17 @@ bool specialCommand(const char* name) {
   if (!top && !bottom && !tare && !cal && !pi) return false;
   if (motion_mode != MotionMode::IDLE || averaging) { Serial.println(F("REJECT BUSY")); return true; }
   long mn = 0, hz = 0, ms = 0;
+  if (top || bottom) {
+    hz = DEFAULT_SEEK_HZ;
+    const char* token = strtok(nullptr, " \t");
+    if (token && (!parseLong(token, hz) || hz < MIN_SEEK_HZ || !validRate(hz))) {
+      Serial.println(F("REJECT SEEK_RATE")); return true;
+    }
+  }
   if (((cal || pi) && (!parseLong(strtok(nullptr," "),mn) || mn <= 0 || mn >= 40000)) ||
       (pi && (!parseLong(strtok(nullptr," "),hz) || !validRate(hz) ||
               !parseLong(strtok(nullptr," "),ms) || ms < 1 || ms > 1000000)) ||
-      strtok(nullptr," ")) { Serial.println(F("REJECT ARGUMENT")); return true; }
+      strtok(nullptr," \t")) { Serial.println(F("REJECT ARGUMENT")); return true; }
   if (tare || cal) {
     if (!sensor_ok || (cal && !tared)) { Serial.println(F("REJECT SENSOR_OR_TARE")); return true; }
     averaging = 100; sum_zero = 0; cal_load = mn / 1000.0f;
@@ -140,7 +149,10 @@ bool specialCommand(const char* name) {
     actual_rate_hz = 0;
   } else {
     seeking = top ? TOP : BOTTOM;
-    beginMotion(MotionMode::CONTINUOUS, seeking, SEEK_HZ, 0, 0);
+    // Extend only for slower seeks. Keep the 1.5 s heartbeat independent.
+    seek_timeout_ms = hz >= DEFAULT_SEEK_HZ ? 135000UL :
+        (MAX_TRAVEL * 1050UL + hz - 1) / hz + 5000UL;
+    beginMotion(MotionMode::CONTINUOUS, seeking, hz, 0, 0);
   }
   Serial.print(F("ACK ")); Serial.println(name);
   return true;

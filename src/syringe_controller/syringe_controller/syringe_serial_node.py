@@ -35,6 +35,7 @@ from syringe_interfaces.srv import (
     StartCyclicExtrusion,
     SetFlow,
     ForceControl,
+    SeekLimit,
 )
 
 from .timing import MegaClock
@@ -158,6 +159,8 @@ class SyringeSerialNode(Node):
             for name, command in (("seek_top", "TOP"), ("seek_bottom", "BOTTOM"), ("tare", "TARE"),
                                   ("clear_travel", "CLEARTRAVEL"))
         ]
+        self.seek_service = self.create_service(
+            SeekLimit, "syringe/seek_limit", self._seek_limit, callback_group=self.group)
         self.force_service = self.create_service(
             ForceControl, "syringe/force", self._force, callback_group=self.group)
         self.timer = self.create_timer(
@@ -236,8 +239,26 @@ class SyringeSerialNode(Node):
             f"({protocol}; direct MOVE steps Hz; pulse and volume APIs)"
         )
 
+    def _seek_limit(self, request, response):
+        hz = request.step_rate_hz
+        limit = min(5000, self.cal.maximum_step_rate_hz)
+        if not 15 <= hz <= limit:
+            response.success = False
+            response.message = f"Seek frequency must be 15–{limit:g} Hz"
+        else:
+            end = "TOP" if request.toward_top else "BOTTOM"
+            # Plain commands keep the 100 Hz default usable on earlier V7 boards.
+            command = end if hz == 100 else f"{end} {hz}"
+            response.success, response.message = self.backend.instrument(
+                command, 140 if hz >= 100 else MANUAL_LIMIT_S)
+        self._status("RESULT " + response.message)
+        return response
+
     def _instrument(self, command):
         def run(request, response):
+            if command in ("TOP", "BOTTOM"):
+                return self._seek_limit(SeekLimit.Request(
+                    toward_top=command == "TOP", step_rate_hz=100), response)
             response.success, response.message = self.backend.instrument(command, 140)
             self._status("RESULT " + response.message)
             return response

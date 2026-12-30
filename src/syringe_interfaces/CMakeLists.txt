@@ -10,6 +10,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/StartCyclicExtrusion.srv"
   "srv/SetFlow.srv"
   "srv/ForceControl.srv"
+  "srv/SeekLimit.srv"
   "action/MovePlunger.action"
   "action/CyclePlunger.action"
   "action/DispenseVolume.action"

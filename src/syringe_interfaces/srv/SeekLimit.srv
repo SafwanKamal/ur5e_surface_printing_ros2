@@ -1,0 +1,6 @@
+# Positive motion to D12 or negative motion to D11, then mark contact.
+bool toward_top
+uint32 step_rate_hz
+---
+bool success
+string message

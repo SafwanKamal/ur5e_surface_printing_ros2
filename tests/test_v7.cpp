@@ -19,12 +19,25 @@ int main() {
   send("BOTTOM"); assert(seen("REJECT FORCE"));
   adc=200; send("TARE");tick(100);assert(!tared);
   adc=100; send("TARE");tick(100);assert(tared && baseline==100);
-  send("TOP");tick(8);assert(position_steps==4);
+  for (const char* bad : {"TOP 0", "BOTTOM 14", "TOP 5001", "BOTTOM -4",
+                          "TOP 30.5", "TOP 25 50", "BOTTOM junk"}) {
+    send(bad); assert(!seeking && !driver_enabled);
+  }
+  send("BOTTOM 15");
+  assert(seeking==BOTTOM && direction_sign==-1 && target_rate_hz==15 && actual_rate_hz==15);
+  assert(seek_timeout_ms>855334UL && seek_timeout_ms<1000000UL);
+  fake_us+=140000000;send("PING");serviceWatchdog();assert(seeking==BOTTOM);
+  send("ESTOP");assert(!seeking && !driver_enabled);
+  send("TOP 250");assert(seeking==TOP && direction_sign==1 && target_rate_hz==250);
+  fake_us+=160000;serviceRamp();assert(actual_rate_hz==250);
+  send("ESTOP");
+  send("TOP");assert(target_rate_hz==100 && seek_timeout_ms==135000UL);
+  tick(8);assert(position_steps==4);
   pins[12]=LOW;tick(3);assert(!have_top && position_steps==4);
   pins[12]=HIGH;tick(2);assert(position_steps==5);
   pins[12]=LOW;tick(7);assert(have_top && top_pos==5 && !driver_enabled);
-  send("BOTTOM");tick(4);pins[12]=HIGH;tick(36);
-  pins[11]=LOW;tick(7);
+  send("BOTTOM 50");tick(8);pins[12]=HIGH;tick(72);
+  pins[11]=LOW;tick(9);
   assert(referenced() && span==20 && bottom_pos==-15 && seen("MARK BOTTOM -15 SPAN 20"));
   send("MOVE 12 100");tick(2);pins[11]=HIGH;tick(22);assert(position_steps==-3);
   send("CYCLE -3 1 2 100");tick(16);assert(position_steps==-7 && seen("DONE 8 POS -7"));
