@@ -35,11 +35,54 @@ PRESETS = (('Flat (XY)', ('xy', 0, 0, 0)), ('Upright XZ', ('xz', 0, 0, 0)),
            ('Upright YZ', ('yz', 0, 0, 0)), ('Reset rotation', (None, 0, 0, 0)))
 
 
+SPACING_FIELDS = {'tube': 'pitch', 'lead_helix': 'pitch', 'spiral': 'pitch',
+                  'zigzag': 'row_spacing', 'column_tube': 'column_count'}
+MODES = ('Manual', 'Measured D + α', 'Q and Δt + α')
+BEAD_DEFAULTS = {'mode': MODES[0], 'alpha': '0.2', 'diameter_mm': '0.5',
+                 'flow_mm3_s': '', 'duration_s': ''}
+
+
+def apply_overlap(spec, inputs):
+    """Resolve physical spacing into ordinary generator fields for preview and capture."""
+    if inputs['mode'] == MODES[0]:
+        return spec
+    shape = spec['shape']
+    alpha = number(inputs['alpha'], 'Overlap α', 0, 0.99)
+    model = {'alpha': alpha}
+    if inputs['mode'] == MODES[2]:
+        q = number(inputs['flow_mm3_s'], 'Flow Q')
+        dt = number(inputs['duration_s'], 'Deposition time Δt')
+        if q <= 0 or dt <= 0:
+            raise ValueError('Flow Q and deposition time Δt must both be positive')
+        diameter = math.cbrt(6 * q * dt / math.pi)
+        model.update(flow_mm3_s=q, duration_s=dt)
+    else:
+        diameter = number(inputs['diameter_mm'], 'Bead diameter D')
+    if not math.isfinite(diameter) or diameter <= 0:
+        raise ValueError('Bead diameter D must be finite and positive')
+    target = diameter * (1 - alpha)
+    model.update(diameter_mm=diameter, target_spacing_mm=target)
+    result = dict(spec, bead_model=model)
+    if shape in ('column_tube', 'lead_helix'):
+        result['bead_width'] = diameter
+    if shape == 'column_tube':
+        result.update(column_count=0, overlap=alpha)
+    else:
+        result[SPACING_FIELDS[shape]] = target
+    return result
+
+
 class PathDesigner:
     def __init__(self, app, controls, preview):
         self.app = app
         self.pb = load_path_builder()
         self.memory = {}
+        self.bead_inputs = {}
+        for shape in SPACING_FIELDS:
+            fields = {k: tk.StringVar(value=v) for k, v in BEAD_DEFAULTS.items()}
+            for var in fields.values():
+                var.trace_add('write', self.changed)
+            self.bead_inputs[shape] = fields
         self.pending = None
         self.syncing = False
         self.current = None
@@ -181,6 +224,32 @@ class PathDesigner:
         stored = self.memory.get(shape, {})
         for child in self.params.winfo_children():
             child.destroy()
+        hidden = set()
+        if shape in SPACING_FIELDS:
+            inputs = self.bead_inputs[shape]
+            mode = inputs['mode'].get()
+            ttk.Label(self.params, text='Bead spacing').grid(row=0, column=0, sticky='w')
+            selector = ttk.Combobox(self.params, textvariable=inputs['mode'], values=MODES,
+                                    state='readonly', width=20)
+            selector.grid(row=0, column=1, sticky='ew', pady=3)
+            selector.bind('<<ComboboxSelected>>', lambda _: self.shape_changed())
+            if mode != MODES[0]:
+                hidden = {SPACING_FIELDS[shape], 'bead_width', 'overlap'}
+                rows = [('alpha', 'Overlap α (0–0.99)', 0.99)]
+                if mode == MODES[1]:
+                    rows.append(('diameter_mm', 'Bead diameter D (mm)', None))
+                else:
+                    rows.extend([('flow_mm3_s', 'Flow Q (mm³/s)', None),
+                                 ('duration_s', 'Time per bead Δt (s)', None)])
+                for row, (key, label, high) in enumerate(rows, 1):
+                    ttk.Label(self.params, text=label).grid(row=row, column=0, sticky='w', padx=(0, 15))
+                    entry = ttk.Entry(self.params, textvariable=inputs[key], width=18)
+                    entry.grid(row=row, column=1, sticky='ew', pady=3)
+                    theme.live_validate(entry, inputs[key], (0, high))
+                target = {'zigzag': 'row spacing', 'column_tube': 'automatic column spacing'}.get(shape, 'pitch')
+                ttk.Label(self.params, text=f'S = D × (1 − α) sets {target}. Point spacing controls resolution.',
+                          style='Note.TLabel', wraplength=420).grid(row=len(rows)+1, column=0,
+                                                                    columnspan=2, sticky='w')
         for name, _default, low, high, whole in self.fields(shape):
             key = 'pd_' + name
             value = stored.get(name, f'{defaults[name]:g}')
@@ -189,6 +258,8 @@ class PathDesigner:
                 self.app.variables[key].trace_add('write', self.changed)
             elif self.current != shape:
                 self.app.variables[key].set(value)
+            if name in hidden:
+                continue
             row = self.params.grid_size()[1]
             ttk.Label(self.params, text=self.pb.LABELS.get(name, name)).grid(row=row, column=0, sticky='w',
                                                                          padx=(0, 15), pady=3)
@@ -207,6 +278,10 @@ class PathDesigner:
     def reset_shape(self):
         shape = self.app.get('shape')
         self.memory.pop(shape, None)
+        if shape in self.bead_inputs:
+            for key, default in BEAD_DEFAULTS.items():
+                self.bead_inputs[shape][key].set(default)
+            self.shape_changed()
         for name, *_ in self.fields(shape):
             self.app.variables['pd_' + name].set(f'{self.pb.defaults(shape)[name]:g}')
 
@@ -295,6 +370,8 @@ class PathDesigner:
                 'needle_smoothing_mm': self.app.get('pd_needle_smoothing_mm')}
         for name, *_ in self.fields(shape):
             spec[name] = self.app.get('pd_' + name)
+        if shape in self.bead_inputs:
+            return apply_overlap(spec, {k: v.get() for k, v in self.bead_inputs[shape].items()})
         return spec
 
     def refresh(self):
@@ -304,6 +381,8 @@ class PathDesigner:
         try:
             spec = self.spec()
             self.offsets, _, self.info = self.pb.build(spec)
+            if 'bead_model' in spec:
+                self.info['bead_model'] = spec['bead_model']
             # Preview assumes the nozzle starts pointing straight down.
             _, needle = self.pb.needle_orientations(spec, self.offsets, self.pb.DOWN)
             self.axes = needle.pop('needle_axes', [])
@@ -333,6 +412,12 @@ class PathDesigner:
             extra = f' · {info["turns"]:.1f} turns'
         elif 'rows' in info:
             extra = f' · {info["rows"]} rows'
+        if 'bead_model' in info:
+            model = info['bead_model']
+            d = model['diameter_mm']
+            extra += f'\nα {model["alpha"]:g} · D {d:.4g} mm · target S {model["target_spacing_mm"]:.4g} mm'
+            if 'center_spacing_mm' in info:
+                extra += f' · achieved α {1 - info["center_spacing_mm"] / d:.4f}'
         needle = ''
         if info.get('needle_mode') == 'surface':
             settle = info.get('needle_settle_mm')
@@ -353,7 +438,10 @@ class PathDesigner:
         self.problem.set(' '.join(notes))
 
     def summary(self):
-        spec = self.spec()
+        try:
+            spec = self.spec()
+        except ValueError as exc:
+            return f'Invalid bead settings: {exc}'
         dims = ', '.join(f'{name} {spec[name]}' for name, *_ in self.pb.SHAPES.get(spec['shape'], ())[:3])
         rotation = f'plane {spec["plane"]}, yaw {spec["yaw"]}°, pitch {spec["pitch_deg"]}°, roll {spec["roll"]}°'
         state = f'{self.info.get("points", 0)} pts, {self.info.get("length_mm", 0):.1f} mm' if not self.error \

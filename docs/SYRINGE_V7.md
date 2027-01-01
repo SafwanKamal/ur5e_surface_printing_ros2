@@ -70,3 +70,11 @@ Events include GUI commands and console output, serial commands and responses, m
 - `/syringe/force` uses `syringe_interfaces/srv/ForceControl`. Set calibrate for a known load or specify millinewtons, max_hz and duration_ms for experimental push-only PI. Gains are provisional, 20 Hz/N and 10 Hz/(N·s). Verify them on a fixture first. Zero requested rate suppresses pulses. The feedback variable is force. No barrel diameter or pressure estimate is assumed.
 - `/syringe/record` carries JSON arrays of host nanoseconds, line text and timing metadata (legacy two-item arrays are accepted by the GUI) in std_msgs/String. The GUI has no direct serial access. `/syringe/status` retains the legacy state and fault contract.
 - Offline tests run with `python3 -m unittest discover -s tests` in the repository. The firmware test uses simulated pins and a clock. Verify real pulse timing, both interlocks, loss of USB, overload response, ADC readings, the physical stop and CSV continuity before any loaded run.
+
+## Bead overlap in the Path designer
+
+In **3 Path → Bead spacing**, keep **Manual** for existing paths. Choose **Measured D + α** to enter a bead diameter in mm, or **Q and Δt + α** to estimate a spherical bead diameter D = ∛(6 Q Δt / π) from measured flow in mm³/s and deposition time per bead in seconds. Enter α as a fraction from 0 to 0.99. For example, D = 0.50 mm and α = 0.20 give a target center spacing S = D(1 − α) = 0.40 mm.
+
+The designer uses S for tube and lead helix axial pitch, spiral radial pitch, or zigzag row spacing. Column tubes use an automatic even column count. The preview reports the actual chord spacing and corresponding geometric overlap after rounding. Lead helices and column tubes also use D as the bead width when converting inner diameter to centerline diameter.
+
+Point spacing still controls waypoint resolution. The model leaves TCP speed, syringe rate and timing unchanged. Generate the path again and replan after changing α. The path request and spec JSON files record the bead model alongside the resolved geometry.
