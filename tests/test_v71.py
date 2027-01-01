@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 for package in ('surface_printing_gui', 'syringe_controller'):
     sys.path.insert(0, str(ROOT/'src'/package))
 from syringe_controller.timing import MegaClock
+from syringe_controller.readiness import blockers
 from surface_printing_gui.recorder import Recorder, decode
 from surface_printing_gui.tcp_stream import RobotFeed, TcpSamples, TCP_FIELDS
 from surface_printing_gui.scope import draw
@@ -31,10 +32,11 @@ def fake_node():
     cls = next(it for it in ast.parse(path.read_text()).body if isinstance(it, ast.ClassDef))
     cls.bases = []
     cls.body = [m for m in cls.body if m.name in ('_status', '_publish')]
-    env = dict(queue=queue, json=json, String=NS, time=time)
+    env = dict(queue=queue, json=json, String=NS, time=time, blockers=blockers)
     exec(compile(ast.Module(body=[cls], type_ignores=[]), str(path), 'exec'), env)
     node = env[cls.name]()
     node.mega_clock = MegaClock()
+    node.backend = NS(snapshot=lambda: {"fault": ""})
     node.lost_records = 0
     node.lines = queue.Queue()
     node.records = Mock()

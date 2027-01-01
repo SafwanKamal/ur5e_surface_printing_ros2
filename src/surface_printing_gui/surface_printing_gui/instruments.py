@@ -13,6 +13,7 @@ class Instruments:
         self.rec = Recorder()
         self.scope = None
         self.bag_enabled = tk.BooleanVar(value=False)
+        self.pump_readiness = tk.StringVar()
         self.sensor_text = tk.StringVar(value='Select physical mode to connect to V7.')
         self.logger_text = tk.StringVar()
         bar = ttk.Frame(self.root, padding=(14, 2, 14, 4))
@@ -91,6 +92,22 @@ class Instruments:
             self.log('Logger', f'Domain changed. Closing {rec.path}', tag='warn')
         rec.connect(domain)
         rec.drain()
+        if domain is None:
+            readiness = ''
+        elif not rec.last:
+            readiness = 'Waiting for syringe data. Check the controller and ROS domain.'
+        elif time.monotonic() - rec.last > .5:
+            readiness = f'Syringe data stale ({time.monotonic()-rec.last:.1f} s). Check USB and controller.'
+        elif rec.plunge_issues is None:
+            readiness = 'Live readiness unavailable. Update and restart the syringe controller.'
+        elif rec.plunge_issues:
+            readiness = 'Extrusion blocked\n' + '\n'.join('• ' + issue for issue in rec.plunge_issues)
+        elif rec.latest.get('mode') != 'idle':
+            readiness = 'Pump active • ' + rec.latest['mode']
+        else:
+            readiness = 'Syringe ready to plunge'
+        if self.pump_readiness.get() != readiness:
+            self.pump_readiness.set(readiness)
         active = rec.file is not None
         self.record_button.configure(text='Stop & save CSV' if active else 'Start CSV log')
         self.bag_check.configure(state='disabled' if active else 'normal')
@@ -121,6 +138,8 @@ class Instruments:
         card = self.card(parent, 'V7  /  Travel and force',
                          'Unload the plunger before zeroing. Check both switches by hand. Seek only with the syringe uncoupled.')
         ttk.Label(card, textvariable=self.sensor_text).grid(row=1, column=0, columnspan=3, sticky='w')
+        ttk.Label(card, textvariable=self.pump_readiness, wraplength=820, justify='left').grid(
+            row=2, column=0, columnspan=3, sticky='w', pady=4)
         self.field(card, 'seek_top_hz', 'Top seek frequency (Hz)', '100', numeric=(15, 5000, True))
         self.field(card, 'seek_bottom_hz', 'Bottom seek frequency (Hz)', '100', numeric=(15, 5000, True))
         self.buttons(card, [('Zero force', lambda: self.instrument('tare')),

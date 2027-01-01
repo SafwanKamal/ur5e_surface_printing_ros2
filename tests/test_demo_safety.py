@@ -257,7 +257,24 @@ class DemoSafety(unittest.TestCase):
             self.assertEqual([c.args[2] for c in namespace["start_matches"].call_args_list], [.005, .005])
             self.assertGreaterEqual(logger.warning.call_count,2)
             self.assertFalse(n.extruding)
-            n.robot.send_goal_async.reset_mock()
+            # The opposite endpoint must not prevent departure. A destination
+            # switch or shared blocker must still prevent dispatch.
+            for direction, tag in [(-1, 'Retract: top D12'), (1, 'Plunge: bottom D11')]:
+                params['extrusion_direction'] = direction
+                n.stop.call_async.return_value = NS(success=True, message='STOP acknowledged; V7 unavailable: '+tag)
+                n.robot.send_goal_async.reset_mock()
+                run(n)
+                n.robot.send_goal_async.assert_called_once()
+                params['extrusion_direction'] = -direction
+                n.robot.send_goal_async.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, tag):
+                    run(n)
+                n.robot.send_goal_async.assert_not_called()
+            n.stop.call_async.return_value = NS(success=True,
+                message='STOP acknowledged; V7 unavailable: Force zero missing | Retract: top D12')
+            with self.assertRaisesRegex(RuntimeError, 'Force zero missing'):
+                run(n)
+            n.robot.send_goal_async.assert_not_called()
             n.stop.call_async.return_value=NS(success=True,
                 message='STOP acknowledged; fault remains latched: Invalid firmware step count')
             with self.assertRaisesRegex(RuntimeError, 'faulted before robot motion'):

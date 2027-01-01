@@ -635,6 +635,8 @@ class PrintingApp(Instruments):
         self.checkbox(right, 'I reviewed the full RViz path, calibration, scene,\ncontroller and physical stop setup',
                       self.confirmed)
         self.checkbox(right, 'Enable physical extrusion during robot motion', self.extrude)
+        ttk.Label(right, textvariable=self.pump_readiness, wraplength=450, justify='left').grid(
+            row=right.grid_size()[1], column=0, columnspan=3, sticky='w', pady=4)
         self.execute_button = self.buttons(right, [('3. Execute checked plan', self.execute_plan)],
                                            primary=('3. Execute checked plan',))[0]
         self.execute_button.configure(state='disabled')
@@ -861,6 +863,11 @@ class PrintingApp(Instruments):
         self.require_tool()
         if self.session().simulation and not self.mock_isolated.get():
             raise ValueError('Confirm mock isolation on the Session tab')
+        if self.extrude.get() and self.rec.domain == self.session().domain:
+            self.rec.drain()
+            if self.rec.plunge_issues and time.monotonic()-self.rec.last <= .5:
+                # A known preflight refusal should not consume a checked plan.
+                raise ValueError('Syringe blocked\n' + '\n'.join(self.rec.plunge_issues))
         argv = self.execution_args(True)
         self.run('Execute plan', argv, kind='motion')
         self.gate.invalidate()

@@ -39,6 +39,7 @@ from syringe_interfaces.srv import (
 )
 
 from .timing import MegaClock
+from .readiness import blockers
 from .cycles import V4, V5, V6, V7, MANUAL_LIMIT_S, cycle_command
 from .calibration import Calibration
 from .serial_backend import SerialBackend, await_ready
@@ -311,6 +312,11 @@ class SyringeSerialNode(Node):
                     self.last_sample = (mono, flags, int(parts[3]), int(parts[4]), int(parts[6]))
                 except (ValueError, IndexError):
                     self.last_sample = None
+                issues = blockers(self.last_sample, time.monotonic_ns())
+                fault = self.backend.snapshot()["fault"]
+                if fault:
+                    issues.insert(0, "Latched: " + fault + ". Inspect and restart the controller.")
+                meta["plunge_issues"] = [r for r in issues if not r.startswith("Retract: ")]
             if line != "PONG":
                 self.records.publish(String(data=json.dumps([stamp, line, meta])))
             if line.startswith(("S ", "TX ")):
@@ -353,13 +359,9 @@ class SyringeSerialNode(Node):
             )
 
         if self.backend.protocol == V7:
-            sample = self.last_sample
-            if not sample or time.monotonic_ns()-sample[0] > 500_000_000:
-                response.message += "; V7 unavailable: stale telemetry"
-            else:
-                _, flags, depth, span, mn = sample
-                if flags not in (52, 56, 60) or not 0 < depth < span or mn >= 40000:
-                    response.message += "; V7 unavailable: check tare, references, force and free travel"
+            issues = blockers(self.last_sample, time.monotonic_ns())
+            if issues:
+                response.message += "; V7 unavailable: " + " | ".join(issues)
         return response
 
     def _cyclic(self, request, response):
@@ -409,7 +411,7 @@ class SyringeSerialNode(Node):
             success,
             "Flow started"
             if success
-            else "Flow start failed or was stopped",
+            else (self.backend.snapshot()["fault"] or self.backend.rejection or "Flow start was stopped"),
         )
 
     def _extrusion(self, request, response):

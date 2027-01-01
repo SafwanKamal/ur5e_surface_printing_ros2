@@ -73,6 +73,8 @@ def subscribe(domain, inbox, stop, clocks):
                     raise ValueError
                 timing = extra[0] if extra else {}
                 meta = {k: timing[k] for k in FIELDS[len(BASE):] if k in timing}
+                if 'plunge_issues' in timing:
+                    meta['plunge_issues'] = timing['plunge_issues']
                 if line.startswith('S ') and robot is not None:
                     try:
                         meta.update(robot.sample(meta.get('sample_ros_ns') or meta.get('ros_time_ns', stamp)))
@@ -108,6 +110,7 @@ class Recorder:
         self.samples = deque(maxlen=6500)
         self.events = deque(maxlen=500)
         self.latest = {}
+        self.plunge_issues = None
         self.last = 0
         self.count = 0
         self.domain = None
@@ -122,6 +125,7 @@ class Recorder:
         if self.file:
             self.finish('Domain changed')
         self.latest = {}
+        self.plunge_issues = None
         self.last = 0
         self.samples.clear()
         self.events.clear()
@@ -232,6 +236,7 @@ class Recorder:
                 continue
             try:
                 data = decode(line)
+                self.plunge_issues = meta.pop('plunge_issues', None)
                 data.update(meta)
             except (ValueError, IndexError):
                 self.event('Controller', 'Malformed telemetry ' + line, stamp, meta=clock)

@@ -337,8 +337,16 @@ def run(node):
         if 'fault' in getattr(stopped, 'message', '').lower():
             raise RuntimeError('Syringe is faulted before robot motion: '+stopped.message)
         if extrude:
-            if 'V7 unavailable' in getattr(stopped, 'message', ''):
-                raise RuntimeError(stopped.message)
+            # Cycles and calibrated flow start by plunging. Direct rate mode
+            # alone accepts an explicit retract direction. Retain untagged
+            # blockers (including responses from older controller versions).
+            detail = getattr(stopped, 'message', '').partition('V7 unavailable: ')[2]
+            if detail:
+                retract = node.frequency_mode and not node.cycle_push and node.extrusion_direction == 1
+                ignore = 'Plunge: ' if retract else 'Retract: '
+                issues = [r for r in detail.split(' | ') if not r.startswith(ignore)]
+                if issues:
+                    raise RuntimeError('Syringe blocked: ' + ' | '.join(issues))
             node.cycle_timeout_ms=math.ceil(1000*min(max_seconds,actual_estimate+5.))
             extrusion_client,probe=extrusion_request(node,flow)
             if not extrusion_client.wait_for_service(timeout_sec=5):
